@@ -1,4 +1,5 @@
 #!/bin/bash
+set -euo pipefail
 
 Rscript src/postprocessing/0.full-postprocess.R
 Rscript src/postprocessing/1.tf_nbhds.R
