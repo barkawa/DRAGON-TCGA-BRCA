@@ -1,0 +1,7 @@
+Error: Missing R packages: GenomicDataCommons, data.table, tidyverse, dplyr, TCGAbiolinks, magrittr, huge, fgsea, igraph, ggpubr, gridExtra, Hmisc, pROC, xtable, biomaRt
+Execution halted
+Traceback (most recent call last):
+  File "<string>", line 1, in <module>
+    import netZooPy.dragon, pandas
+ModuleNotFoundError: No module named 'netZooPy'
+Stopping before downloads: activate dragon_env and install the dependencies described in README.md.

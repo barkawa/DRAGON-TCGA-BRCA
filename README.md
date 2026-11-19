@@ -27,5 +27,53 @@ In src/postprocessing, you will find the scripts used to analyze the DRAGON resu
 
 This analysis was run on Linux. On other OS, there is sometimes a difference in GenomicDataCommons functionality: the attribute `file_name` of the GDC manifest may be `filename` (no underscore) and you will need to change this in the scripts.
 
+## Running with the existing local downloads
+
+The local `data/external` directory is a symlink to
+`../exploration/data/external` (relative to this repository root). This reuses
+the downloaded STAR expression and SeSAMe methylation files. Preprocessing
+checks the raw assay files against their manifests and stops if a required file
+is missing or invalid. Cohort metadata and annotations can still be fetched.
+Saved R manifests are reused across preprocessing steps. The
+exploration JSON manifest includes a broader cohort and is not substituted for
+the reference pipeline's female-only GDC query.
+
+With the reference environment activated, run `./runReference.sh`. It checks
+the required R and Python packages, runs preprocessing and network inference
+in sequence, and writes `data/processed/Pooled5/paper_comparison.json`. It uses
+one numerical thread for R preprocessing and two for the DRAGON fit. It applies
+a 2048 MiB virtual address-space
+limit per process. It stops if less than that limit plus a 768 MiB reserve is
+available at startup, or if a stage fails. This conservative limit may reject
+an allocation even when physical RAM remains; it is not a measured RAM
+requirement. Full figure/pathway postprocessing is a separate
+`./runPostprocessing.sh` step after the network comparison.
+
+The local Conda environment lives under `.conda/dragon_env`. It uses R 4.2.0,
+Python 3.9.0, and netZooPy 0.8.1. The `.conda/python-compat` directory supplies
+netZooPy 0.8.1 and a Pillow wheel compatible with this machine. Run it with:
+
+```bash
+PATH="$PWD/.conda/dragon_env/bin:$PATH" \
+PYTHONPATH="$PWD/.conda/python-compat" \
+MPLCONFIGDIR="$PWD/.conda/matplotlib" \
+./runReference.sh
+```
+
+`src/preprocessing/fetch_metadata.py` uses the current GDC `sex_at_birth`
+field and writes the cohort manifests and barcode mapping. The other reference
+inputs are the HM450 probe annotation, the Lambert TF list, and the packaged
+TCGAbiolinks PanCancerAtlas subtype table. Metadata and these annotations
+require network access on the first run.
+
+The local runner corrects the reversed layer dimensions in the original
+p-value call: methylation comes first in the partial correlation matrix, so
+`p1` must count methylation variables. To investigate the published script's
+behavior, set `DRAGON_LEGACY_PVALUE_ORDER=1`; the choice is recorded in
+`run_metadata.json`. Keep corrected and legacy outputs separately.
+
+See [the execution status](reports/reproduction/status.md) for the current
+environment, missing inputs, and paper comparison targets.
+
 
 

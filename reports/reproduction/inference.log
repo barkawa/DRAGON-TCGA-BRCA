@@ -1,0 +1,510 @@
+Running corrected fit, 4043 MiB available
+Warning message:
+package ‘data.table’ was built under R version 4.2.3 
+
+Attaching package: ‘dplyr’
+
+The following objects are masked from ‘package:data.table’:
+
+    between, first, last
+
+The following objects are masked from ‘package:stats’:
+
+    filter, lag
+
+The following objects are masked from ‘package:base’:
+
+    intersect, setdiff, setequal, union
+
+Warning message:
+package ‘dplyr’ was built under R version 4.2.3 
+Warning message:
+package ‘magrittr’ was built under R version 4.2.3 
+Warning message:
+package ‘huge’ was built under R version 4.2.3 
+[1]  770 3236
+[1] "Number of genes with > 0.2 missing: 33"
+[1] "Genes omitted:"
+ [1] "CSRNP3_methylation"  "ZNF717_methylation"  "POU1F1_methylation" 
+ [4] "ZNF479_methylation"  "ZNF735_methylation"  "NFE4_methylation"   
+ [7] "ZNF775_methylation"  "ZNF596_methylation"  "FOXD4_methylation"  
+[10] "FOXD4L5_methylation" "ZNF658_methylation"  "ZNF883_methylation" 
+[13] "REXO4_methylation"   "ZNF705A_methylation" "SPIC_methylation"   
+[16] "ZNF286A_methylation" "ZNF286B_methylation" "ZNF66_methylation"  
+[19] "ZNF430_methylation"  "ZNF99_methylation"   "ZNF730_methylation" 
+[22] "ZNF724_methylation"  "ZNF404_methylation"  "TPRX1_methylation"  
+[25] "ZNF525_methylation"  "ZNF761_methylation"  "ZSCAN5B_methylation"
+[28] "HIC2_methylation"    "TGIF2LX_methylation" "HSFX2_methylation"  
+[31] "SRY_methylation"     "ZFY_methylation"     "TGIF2LY_methylation"
+Conducting the nonparanormal (npn) transformation via shrunkun ECDF....done.
+      Min.    1st Qu.     Median       Mean    3rd Qu.       Max. 
+-2.681e-17  1.334e-17  1.341e-17  1.328e-17  1.347e-17  2.137e-17 
+   Min. 1st Qu.  Median    Mean 3rd Qu.    Max. 
+      1       1       1       1       1       1 
+[1] "Number of genes with > 0.2 missing: 33"
+[1] "Genes omitted:"
+ [1] "CSRNP3_methylation"  "ZNF717_methylation"  "POU1F1_methylation" 
+ [4] "ZNF479_methylation"  "ZNF735_methylation"  "NFE4_methylation"   
+ [7] "ZNF775_methylation"  "ZNF596_methylation"  "FOXD4_methylation"  
+[10] "FOXD4L5_methylation" "ZNF658_methylation"  "ZNF883_methylation" 
+[13] "REXO4_methylation"   "ZNF705A_methylation" "SPIC_methylation"   
+[16] "ZNF286A_methylation" "ZNF286B_methylation" "ZNF66_methylation"  
+[19] "ZNF430_methylation"  "ZNF99_methylation"   "ZNF730_methylation" 
+[22] "ZNF724_methylation"  "ZNF404_methylation"  "TPRX1_methylation"  
+[25] "ZNF525_methylation"  "ZNF761_methylation"  "ZSCAN5B_methylation"
+[28] "HIC2_methylation"    "TGIF2LX_methylation" "HSFX2_methylation"  
+[31] "SRY_methylation"     "ZFY_methylation"     "TGIF2LY_methylation"
+[1] "Number of genes with > 0.2 missing: 33"
+[1] "Genes omitted:"
+ [1] "CSRNP3_methylation"  "ZNF717_methylation"  "POU1F1_methylation" 
+ [4] "ZNF479_methylation"  "ZNF735_methylation"  "NFE4_methylation"   
+ [7] "ZNF775_methylation"  "ZNF596_methylation"  "FOXD4_methylation"  
+[10] "FOXD4L5_methylation" "ZNF658_methylation"  "ZNF883_methylation" 
+[13] "REXO4_methylation"   "ZNF705A_methylation" "SPIC_methylation"   
+[16] "ZNF286A_methylation" "ZNF286B_methylation" "ZNF66_methylation"  
+[19] "ZNF430_methylation"  "ZNF99_methylation"   "ZNF730_methylation" 
+[22] "ZNF724_methylation"  "ZNF404_methylation"  "TPRX1_methylation"  
+[25] "ZNF525_methylation"  "ZNF761_methylation"  "ZSCAN5B_methylation"
+[28] "HIC2_methylation"    "TGIF2LX_methylation" "HSFX2_methylation"  
+[31] "SRY_methylation"     "ZFY_methylation"     "TGIF2LY_methylation"
+Warning message:
+package ‘data.table’ was built under R version 4.2.3 
+
+Attaching package: ‘dplyr’
+
+The following objects are masked from ‘package:data.table’:
+
+    between, first, last
+
+The following objects are masked from ‘package:stats’:
+
+    filter, lag
+
+The following objects are masked from ‘package:base’:
+
+    intersect, setdiff, setequal, union
+
+Warning message:
+package ‘dplyr’ was built under R version 4.2.3 
+Warning message:
+package ‘magrittr’ was built under R version 4.2.3 
+   Min. 1st Qu.  Median    Mean 3rd Qu.    Max. 
+      0       0       0       0       0       0 
+[1]  770 1311
+   Mode    TRUE 
+logical    1311 
+      Min.    1st Qu.     Median       Mean    3rd Qu.       Max. 
+-1.028e-15 -1.447e-16  2.418e-18 -1.510e-20  1.349e-16  9.979e-16 
+   Min. 1st Qu.  Median    Mean 3rd Qu.    Max. 
+      1       1       1       1       1       1 
+[DRAGON] processing pooled data
+/home/konrad/Sync/Uni/26ws-forschungspraktikum/DRAGON-TCGA-BRCA/.conda/python-compat/netZooPy/sambar/sambar.py:8: UserWarning: pkg_resources is deprecated as an API. See https://setuptools.pypa.io/en/latest/pkg_resources.html. The pkg_resources package is slated for removal as early as 2025-11-30. Refrain from using this package or pin to Setuptools<81.
+  import pkg_resources
+DRAGON lambdas: (0.05708953558920016, 0.031469327732912)
+Estimating edge significance for 770 samples and blocks of 1557, 1311 variables
+kappa estimate (k11, k22, k12): [11404.611356898691, 4827.521033329678, 7425.771655519124]
+corrected fit: status 0; peak child RSS so far 729 MiB; wall time 249s
+Running corrected paper comparison, 4048 MiB available
+{
+  "source": "dragon.pdf, pages 7\u20139 (Figure 5, accompanying text, and Table 3)",
+  "scope": "Aggregate agreement does not establish identical edges; a reference edge list is required.",
+  "comparison": {
+    "samples": {
+      "paper": 765,
+      "observed": 770,
+      "difference": 5
+    },
+    "methylation_variables": {
+      "paper": 1557,
+      "observed": 1557,
+      "difference": 0
+    },
+    "expression_variables": {
+      "paper": 1311,
+      "observed": 1311,
+      "difference": 0
+    },
+    "genes_in_both_layers": {
+      "paper": 1280,
+      "observed": 1280,
+      "difference": 0
+    },
+    "edges_fdr_0.005": {
+      "paper": 3631,
+      "observed": 3141,
+      "difference": -490
+    },
+    "connected_nodes": {
+      "paper": 2106,
+      "observed": 2097,
+      "difference": -9
+    },
+    "connected_methylation_nodes": {
+      "paper": 1168,
+      "observed": 1193,
+      "difference": 25
+    },
+    "connected_expression_nodes": {
+      "paper": 938,
+      "observed": 904,
+      "difference": -34
+    },
+    "cross_layer_edges_fdr_0.05": {
+      "paper": 769,
+      "observed": 683,
+      "difference": -86
+    },
+    "same_gene_edges_fdr_0.05": {
+      "paper": 333,
+      "observed": 324,
+      "difference": -9
+    },
+    "same_gene_positive_fdr_0.05": {
+      "paper": 26,
+      "observed": 25,
+      "difference": -1
+    },
+    "same_gene_negative_fdr_0.05": {
+      "paper": 307,
+      "observed": 299,
+      "difference": -8
+    }
+  },
+  "table_3": {
+    "ZFP57": {
+      "paper": [
+        "-ZFP57",
+        "-SKOR2",
+        "+ZNF121",
+        "+IRF6",
+        "+RHOXF1",
+        "-MNX1",
+        "-VAX2",
+        "+ZNF821",
+        "+ZNF181",
+        "-ZNF559",
+        "+ZNF521",
+        "+ZNF853"
+      ],
+      "observed": [
+        "-ZFP57",
+        "+RHOXF1",
+        "-ZNF432",
+        "-SKOR2",
+        "-MNX1",
+        "-ZNF559",
+        "-VAX2",
+        "+ZNF181",
+        "+CCDC17",
+        "+ZNF121"
+      ],
+      "signed_neighbors_in_common": 8
+    },
+    "ZNF334": {
+      "paper": [
+        "-ZNF334",
+        "-ZNF266",
+        "-KLF2",
+        "-ZKSCAN4",
+        "+HOXC8",
+        "-ZNF746",
+        "-HOXC9",
+        "+ZFP1",
+        "+ZNF728",
+        "-ZSCAN25",
+        "+NPAS1"
+      ],
+      "observed": [
+        "-ZNF334",
+        "-KLF2",
+        "-ZNF266",
+        "+HOXC8",
+        "-ZKSCAN4",
+        "-ZNF746",
+        "+ZNF510",
+        "-HOXC9",
+        "-ZSCAN25"
+      ],
+      "signed_neighbors_in_common": 8
+    },
+    "NR6A1": {
+      "paper": [
+        "+FOXO6",
+        "+IKZF3",
+        "-JRK",
+        "+NR5A1",
+        "+NFIC",
+        "-ZNF654",
+        "-FOXR1",
+        "+ETV2",
+        "+ELK3",
+        "-FOXP1"
+      ],
+      "observed": [
+        "+FOXO6",
+        "+NR5A1",
+        "-JRK",
+        "-FOXR1",
+        "+IKZF3",
+        "+ETV2",
+        "-ZNF654",
+        "+NFIC",
+        "+ELK3"
+      ],
+      "signed_neighbors_in_common": 9
+    },
+    "MYRFL": {
+      "paper": [
+        "-MYRFL",
+        "-ZFP69B",
+        "-AHR",
+        "+HOXB7",
+        "-ZNF467",
+        "+THAP12",
+        "-ZNF251",
+        "+MTF1",
+        "+ARID5A",
+        "+RORB"
+      ],
+      "observed": [
+        "-MYRFL",
+        "-ZFP69B",
+        "-AHR",
+        "+HOXB7",
+        "+MTF1",
+        "-ZNF467",
+        "+THAP12"
+      ],
+      "signed_neighbors_in_common": 7
+    }
+  },
+  "strongest_cross_layer_edge": {
+    "expression": "PAX8",
+    "methylation": "PAX8",
+    "partial_correlation": -0.46801277639436695,
+    "fdr": 0.0
+  },
+  "run_metadata": {
+    "samples": 770,
+    "methylation_variables": 1557,
+    "expression_variables": 1311,
+    "netzoopy_version": "0.8.1",
+    "lambdas": [
+      0.05708953558920016,
+      0.031469327732912
+    ],
+    "legacy_pvalue_layer_order": false
+  }
+}
+corrected paper comparison: status 0; peak child RSS so far 729 MiB; wall time 12s
+Running legacy order fit, 4058 MiB available
+/home/konrad/Sync/Uni/26ws-forschungspraktikum/DRAGON-TCGA-BRCA/.conda/python-compat/netZooPy/sambar/sambar.py:8: UserWarning: pkg_resources is deprecated as an API. See https://setuptools.pypa.io/en/latest/pkg_resources.html. The pkg_resources package is slated for removal as early as 2025-11-30. Refrain from using this package or pin to Setuptools<81.
+  import pkg_resources
+DRAGON lambdas: (0.05708953558920016, 0.031469327732912)
+Estimating edge significance for 770 samples and blocks of 1311, 1557 variables
+kappa estimate (k11, k22, k12): [12395.532701452781, 5185.717730057492, 8025.0004146920255]
+legacy order fit: status 0; peak child RSS so far 729 MiB; wall time 204s
+Running legacy paper comparison, 3959 MiB available
+{
+  "source": "dragon.pdf, pages 7\u20139 (Figure 5, accompanying text, and Table 3)",
+  "scope": "Aggregate agreement does not establish identical edges; a reference edge list is required.",
+  "comparison": {
+    "samples": {
+      "paper": 765,
+      "observed": 770,
+      "difference": 5
+    },
+    "methylation_variables": {
+      "paper": 1557,
+      "observed": 1557,
+      "difference": 0
+    },
+    "expression_variables": {
+      "paper": 1311,
+      "observed": 1311,
+      "difference": 0
+    },
+    "genes_in_both_layers": {
+      "paper": 1280,
+      "observed": 1280,
+      "difference": 0
+    },
+    "edges_fdr_0.005": {
+      "paper": 3631,
+      "observed": 3448,
+      "difference": -183
+    },
+    "connected_nodes": {
+      "paper": 2106,
+      "observed": 2093,
+      "difference": -13
+    },
+    "connected_methylation_nodes": {
+      "paper": 1168,
+      "observed": 1163,
+      "difference": -5
+    },
+    "connected_expression_nodes": {
+      "paper": 938,
+      "observed": 930,
+      "difference": -8
+    },
+    "cross_layer_edges_fdr_0.05": {
+      "paper": 769,
+      "observed": 838,
+      "difference": 69
+    },
+    "same_gene_edges_fdr_0.05": {
+      "paper": 333,
+      "observed": 340,
+      "difference": 7
+    },
+    "same_gene_positive_fdr_0.05": {
+      "paper": 26,
+      "observed": 27,
+      "difference": 1
+    },
+    "same_gene_negative_fdr_0.05": {
+      "paper": 307,
+      "observed": 313,
+      "difference": 6
+    }
+  },
+  "table_3": {
+    "ZFP57": {
+      "paper": [
+        "-ZFP57",
+        "-SKOR2",
+        "+ZNF121",
+        "+IRF6",
+        "+RHOXF1",
+        "-MNX1",
+        "-VAX2",
+        "+ZNF821",
+        "+ZNF181",
+        "-ZNF559",
+        "+ZNF521",
+        "+ZNF853"
+      ],
+      "observed": [
+        "-ZFP57",
+        "+RHOXF1",
+        "-ZNF432",
+        "-SKOR2",
+        "-MNX1",
+        "-ZNF559",
+        "-VAX2",
+        "+ZNF181",
+        "+CCDC17",
+        "+ZNF121",
+        "+IRF6",
+        "-ZFP1"
+      ],
+      "signed_neighbors_in_common": 9
+    },
+    "ZNF334": {
+      "paper": [
+        "-ZNF334",
+        "-ZNF266",
+        "-KLF2",
+        "-ZKSCAN4",
+        "+HOXC8",
+        "-ZNF746",
+        "-HOXC9",
+        "+ZFP1",
+        "+ZNF728",
+        "-ZSCAN25",
+        "+NPAS1"
+      ],
+      "observed": [
+        "-ZNF334",
+        "-KLF2",
+        "-ZNF266",
+        "+HOXC8",
+        "-ZKSCAN4",
+        "-ZNF746",
+        "+ZNF510",
+        "-HOXC9",
+        "-ZSCAN25",
+        "+ZFP1",
+        "+NR1D1"
+      ],
+      "signed_neighbors_in_common": 9
+    },
+    "NR6A1": {
+      "paper": [
+        "+FOXO6",
+        "+IKZF3",
+        "-JRK",
+        "+NR5A1",
+        "+NFIC",
+        "-ZNF654",
+        "-FOXR1",
+        "+ETV2",
+        "+ELK3",
+        "-FOXP1"
+      ],
+      "observed": [
+        "+FOXO6",
+        "+NR5A1",
+        "-JRK",
+        "-FOXR1",
+        "+IKZF3",
+        "+ETV2",
+        "-ZNF654",
+        "+NFIC",
+        "+ELK3",
+        "-FOXP1",
+        "+ZBTB17",
+        "-TP63",
+        "+ETV4",
+        "+ZNF626"
+      ],
+      "signed_neighbors_in_common": 10
+    },
+    "MYRFL": {
+      "paper": [
+        "-MYRFL",
+        "-ZFP69B",
+        "-AHR",
+        "+HOXB7",
+        "-ZNF467",
+        "+THAP12",
+        "-ZNF251",
+        "+MTF1",
+        "+ARID5A",
+        "+RORB"
+      ],
+      "observed": [
+        "-MYRFL",
+        "-ZFP69B",
+        "-AHR",
+        "+HOXB7",
+        "+MTF1",
+        "-ZNF467",
+        "+THAP12",
+        "+ARID5A",
+        "-ZNF251"
+      ],
+      "signed_neighbors_in_common": 9
+    }
+  },
+  "strongest_cross_layer_edge": {
+    "expression": "PAX8",
+    "methylation": "PAX8",
+    "partial_correlation": -0.46801277639436695,
+    "fdr": 0.0
+  },
+  "run_metadata": {
+    "samples": 770,
+    "methylation_variables": 1557,
+    "expression_variables": 1311,
+    "netzoopy_version": "0.8.1",
+    "lambdas": [
+      0.05708953558920016,
+      0.031469327732912
+    ],
+    "legacy_pvalue_layer_order": true
+  }
+}
+legacy paper comparison: status 0; peak child RSS so far 729 MiB; wall time 11s
