@@ -1,5 +1,5 @@
 library(data.table)
-library(tidyverse)
+library(stringr)
 
 # The purpose of this code is map probes to gene, going from a matrix of probes x 
 # samples to a matrix of genes x samples. 
@@ -9,13 +9,17 @@ library(tidyverse)
 
 
 # source hg38 with gencode 36 from https://zwdzwd.github.io/InfiniumAnnotation
-download.file('https://zhouserver.research.chop.edu/InfiniumAnnotation/20210615/HM450/HM450.hg38.manifest.gencode.v36.tsv.gz', destfile = "data/external/HM450.hg38.manifest.gencode.v36.tsv.gz")
-
-# unzip
-system2(command="gunzip",args=c("data/external/HM450.hg38.manifest.gencode.v36.tsv.gz"))
+if (!file.exists("data/external/HM450.hg38.manifest.gencode.v36.tsv")) {
+  if (!file.exists("data/external/HM450.hg38.manifest.gencode.v36.tsv.gz")) {
+    download.file('https://zhouserver.research.chop.edu/InfiniumAnnotation/20210615/HM450/HM450.hg38.manifest.gencode.v36.tsv.gz', destfile = "data/external/HM450.hg38.manifest.gencode.v36.tsv.gz")
+  }
+  status = system2(command="gunzip",args=c("data/external/HM450.hg38.manifest.gencode.v36.tsv.gz"))
+  if (status != 0) stop("Cannot decompress the probe annotation")
+}
 
 # load into memory
-manifest = data.frame(fread("data/external/HM450.hg38.manifest.gencode.v36.tsv",sep="\t",header=T))
+manifest = data.frame(fread("data/external/HM450.hg38.manifest.gencode.v36.tsv",sep="\t",header=T,
+                                 select=c("probeID", "geneNames", "distToTSS"), nThread=1))
 
 # Order of operations: for each probe, need to (1) see if there is >1 gene within TSS-1500 (2) if so, see if they all correspond to the same gene (splice isoforms?), (3) if so, label probe with gene, (4) if not, map to the closer gene. Note this is arbitrary choice!! May make sense to allow to map to both genes?
 

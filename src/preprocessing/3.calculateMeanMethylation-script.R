@@ -1,6 +1,6 @@
+source("src/preprocessing/cache.R")
 library(data.table)
-library(GenomicDataCommons)
-library(tidyverse)
+library(dplyr)
 
 probeMap = read.table("data/processed/PromoterProbeMap450K.txt",sep="\t", header = T)
 names(probeMap) = c("probeID","gene","distToTSS")
@@ -14,8 +14,10 @@ doubleGenes
 # from Lambert SA, Jolma A, Campitelli LF, Das PK, Yin Y, Albu M, Chen X, Taipale J, Hughes TR, Weirauch MT.(2018) 
 # The Human Transcription Factors. Cell. 172(4):650-665. doi: 10.1016/j.cell.2018.01.029. Review.
 # use download here
-download.file('http://humantfs.ccbr.utoronto.ca/download/v_1.01/TF_names_v_1.01.txt', 
-              destfile = "data/external/TF_names_v_1.01.txt")
+if (!file.exists("data/external/TF_names_v_1.01.txt")) {
+  download.file('https://humantfs.ccbr.utoronto.ca/download/v_1.01/TF_names_v_1.01.txt',
+                destfile = "data/external/TF_names_v_1.01.txt")
+}
 
 tfList = read.table("data/external/TF_names_v_1.01.txt")[,1]
 tfGenes = intersect(allGenes,tfList)
@@ -26,68 +28,29 @@ length(tfGenes)
 tfProbes = probeMap[probeMap[,2] %in% tfGenes,1]
 length(tfProbes)
 
-# get manifest for only 450k array
-ge_manifest = files() %>%
-    GenomicDataCommons::filter( cases.project.project_id == 'TCGA-BRCA') %>%
-    GenomicDataCommons::filter( type == 'methylation_beta_value' ) %>%
-    GenomicDataCommons::filter( platform == "illumina human methylation 450") %>%
-    GenomicDataCommons::filter( cases.demographic.gender == 'female') %>%
-    manifest()
-
-write.table(ge_manifest,file = "data/external/TCGA_BRCA_methylation_manifest_450k.txt", sep = "\t", row.names = FALSE, quote = FALSE)
-
-head(ge_manifest)
-
-names(probeMap) = c("probeID","gene","distToTSS")
-
-# betas is going to be a n x p matrix where each row is a person and each column is a TF promoter methylation value. 
-# we will iterate through people in the outer loop and TFs in the inner loop. 
-nSamples = length(ge_manifest$id)
-nTFs = length(tfGenes)
-betas = matrix(rep(NA,nSamples*nTFs),ncol=nTFs)
-betaSDs = matrix(rep(NA,nSamples*nTFs),ncol=nTFs)
-betaNs = matrix(rep(NA,1*nTFs),ncol=nTFs)
-colnames(betas) = tfGenes
-colnames(betaSDs) = tfGenes
-colnames(betaNs) = tfGenes
-
-# do one preprocess where we get just the genes
-theseProbes = list()
-for(i in 1:length(tfGenes))
-{
-    if(i %% 300 == 0) print(i)
-    thisGene = tfGenes[i]
-    # we could find the probes separately if we have a bigger list and more efficiency becomes necessary
-    theseProbes[[i]] = probeMap %>% dplyr::filter(gene == thisGene) %>% dplyr::select(probeID) %>% unique() %>% dplyr::select(probeID)
+# Keep the reference left join's probe order from the first sample.
+ge_manifest = cached_manifest("data/external/TCGA_BRCA_methylation_manifest.txt",
+                              stop("Run fetch_metadata.py to supply the methylation manifest"))
+read_betas = function(i) {
+  path = file.path("data/external/tcga_BRCA_methylation", ge_manifest$id[i], ge_manifest$file_name[i])
+  data = fread(path, header=FALSE, col.names=c("probeID", "beta"), nThread=1)
+  data[probeID %in% tfProbes]
 }
 
-processFile = function(x)
-{
-  x = as.data.frame(t(x))
-  print(x$id)
-  direname = x$id
-  filename = x$file_name
-  methylation = fread(paste(c("data/external/tcga_BRCA_methylation",direname,filename),collapse="/"))
-  # # save_object(object = filename,
-  # #             bucket = paste(c("netzoo/supData/dragon/dragonDataPreprocessing/methylation/",direname),collapse=""), 
-  # #             region="us-east-2",
-  # #             file = "tmp.txt")
-  # # 
-  # methylation = fread("tmp.txt",sep="\t",header=F)
-  names(methylation)=c("probeID","beta")
-  # 
-  # # remove the file once it's in memory
-  # system2(command="rm",args=c("tmp.txt"))
-  # 
-  # # extract only the probes corresponding to TFs
-  tfMethylation = methylation %>% dplyr::filter(probeID %in% tfProbes) 
-  return(tfMethylation)
+first = read_betas(1)
+stopifnot(nrow(first) > 0, !anyDuplicated(first$probeID))
+betas = matrix(NA_real_, nrow=nrow(first), ncol=nrow(ge_manifest),
+               dimnames=list(NULL, ge_manifest$id))
+betas[, 1] = first$beta
+for (i in seq_len(nrow(ge_manifest))[-1]) {
+  if (i %% 50 == 0) message("Methylation file ", i, "/", nrow(ge_manifest))
+  sample = read_betas(i)
+  stopifnot(!anyDuplicated(sample$probeID))
+  betas[, i] = sample$beta[match(first$probeID, sample$probeID)]
 }
-
-a = apply(ge_manifest,1,processFile)
-b = a %>% reduce(left_join,by="probeID")
-names(b)=c("probeID",ge_manifest$id)
+b = data.frame(probeID=first$probeID, betas, check.names=FALSE)
 write.csv(b,"data/interim/all_betas.csv")
+rm(betas)
 
 # extract only the betas we want and calculate their mean
 # This will need to be redone after batch correction if there is any to be done.

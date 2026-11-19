@@ -47,3 +47,7 @@ data/external/tcga_BRCA_methylation/*
 
 # giant illumina manifest
 data/external/humanmethylation450_15017482_v1-2.csv
+
+# Local raw data links and generated matrices
+/data/
+/.venv/

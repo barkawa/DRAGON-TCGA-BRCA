@@ -22,28 +22,7 @@
 
 library(data.table)
 library(dplyr)
-library(GenomicDataCommons)
 library(stringr)
-library(TCGAbiolinks)
-
-# function from: https://seandavi.github.io/post/2017-12-29-genomicdatacommons-id-mapping/
-
-TCGAtranslateID = function(file_ids, legacy = FALSE) {
-  info = GenomicDataCommons::files(legacy = legacy) %>%
-    GenomicDataCommons::filter( ~ file_id %in% file_ids) %>%
-    GenomicDataCommons::select('cases.samples.submitter_id') %>%
-    GenomicDataCommons::results_all()
-  # The mess of code below is to extract TCGA barcodes
-  # id_list will contain a list (one item for each file_id)
-  # of TCGA barcodes of the form 'TCGA-XX-YYYY-ZZZ'
-  id_list = lapply(info$cases,function(a) {
-    a[[1]][[1]][[1]]})
-  # so we can later expand to a data.frame of the right size
-  barcodes_per_file = sapply(id_list,length)
-  # And build the data.frame
-  return(data.frame(file_id = rep(GenomicDataCommons::ids(info),barcodes_per_file),
-                    submitter_id = unlist(id_list)))
-}
 
 subtypeDat = read.table("data/external/brcaTypes.tsv",sep="\t",header=T)
 analysisDataset_B = data.frame("TCGA_long"=subtypeDat$pan.samplesID, 
@@ -80,17 +59,11 @@ dim(analysisDataset_D)
 #[1]  885 1591
 # 885 is the right number for the analysis dataset
 
-results = GDCquery(project = "TCGA-BRCA",
-                   data.category = "DNA Methylation",
-                   platform = "Illumina Human Methylation 450",
-                   legacy=FALSE)
-
-resultsDF = getResults(results) %>% dplyr::filter(data_format == "TXT")
-
-analysisDataset_E = data.frame("UUID" = resultsDF$id,
-                               "TCGA_short" = resultsDF$sample.submitter_id,
-                               "TCGA_long_me_th" = resultsDF$cases,
-                               "GDCquery_subtype" = resultsDF$sample_type)
+methylation_metadata = read.delim("data/external/TCGA_BRCA_methylation_manifest.txt")
+analysisDataset_E = data.frame(UUID=methylation_metadata$id,
+                               TCGA_short=methylation_metadata$sample_id,
+                               TCGA_long_me_th=methylation_metadata$aliquot,
+                               GDCquery_subtype=methylation_metadata$sample_type)
 
 for(i in 1:nrow(analysisDataset_E))
 {
@@ -111,9 +84,8 @@ analysisDataset_EB = left_join(analysisDataset_E_tumor, analysisDataset_B, by = 
 dim(analysisDataset_EB)
 # [1] 798  13
 
-# join the clinical data to get self-reported gender 
-# intentionally noting this is not necessarily sex
-# race/ethnicity
+# Join the GDC demographic fields. The current sex_at_birth field is stored
+# under the legacy gender column name to preserve downstream file formats.
 analysisDataset_BEC = left_join(analysisDataset_EB, analysisDataset_C, by = "TCGA_shorter") %>% 
   dplyr::filter(gender == "female")
 apply(analysisDataset_BEC,2,function(x){summary(as.factor(x))})
@@ -126,16 +98,15 @@ analysisDataset_DE = left_join(analysisDataset_D, analysisDataset_E,by = "UUID")
 dim(analysisDataset_DE)
 #[1]  885 1592
 
+# Keep one aliquot per duplicate sample using the reference seed. Group by
+# barcode because the current GDC manifest does not preserve the 2022 order.
 problems = analysisDataset_DE %>% dplyr::filter(TCGA_short %in% c("TCGA-A7-A26E-01A","TCGA-A7-A26J-01A"))
-methIndx = grep("_methylation",names(problems))
-cor(as.numeric(problems[1,methIndx]),as.numeric(problems[4,methIndx]),use="complete.obs")
-cor(as.numeric(problems[2,methIndx]),as.numeric(problems[3,methIndx]),use="complete.obs")
-
-# the correlation is high, so omit two at random. 
 set.seed(42)
-index1 = sample(c(1,4),size=1)
-index2 = sample(c(2,3),size=1)
-problemUUIDs = problems[c(index1,index2),]$UUID
+problemUUIDs = vapply(split(problems$UUID, problems$TCGA_short),
+                      function(ids) if (length(ids) > 1) sample(ids, 1) else NA_character_,
+                      character(1))
+problemUUIDs = na.omit(problemUUIDs)
+message("Methylation aliquots excluded: ", paste(problemUUIDs, collapse=", "))
 analysisDataset_DE_uniq = analysisDataset_DE %>% dplyr::filter(!(UUID %in% problemUUIDs))
 dim(analysisDataset_DE_uniq)
 # [1]  883 1592
@@ -172,9 +143,9 @@ row.names(exprT) = row.names(exprT)%>%
   str_replace_all("\\.","-")
   
   
-exprTCGA = TCGAtranslateID(row.names(exprT))
-names(exprTCGA)[1]="UUID"
-names(exprTCGA)[2]="TCGA_short"
+expression_metadata = read.delim("data/external/TCGA_BRCA_gene_expression_manifest.txt")
+exprTCGA = data.frame(UUID=expression_metadata$id, TCGA_short=expression_metadata$sample_id)
+stopifnot(setequal(exprTCGA$UUID, row.names(exprT)))
 
 exprT$UUID = rownames(exprT)
 analysisDataset_F = merge(exprTCGA,exprT, by="UUID")
