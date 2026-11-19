@@ -1,5 +1,7 @@
 #!/bin/bash
 set -euo pipefail
+cd "$(dirname "$0")"
+source src/environments/resources.sh
 
 mkdir -p data/interim data/processed
 python src/preprocessing/fetch_metadata.py

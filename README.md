@@ -29,25 +29,30 @@ This analysis was run on Linux. On other OS, there is sometimes a difference in 
 
 ## Running with the existing local downloads
 
-The local `data/external` directory is a symlink to
-`../exploration/data/external` (relative to this repository root). This reuses
-the downloaded STAR expression and SeSAMe methylation files. Preprocessing
-checks the raw assay files against their manifests and stops if a required file
-is missing or invalid. Cohort metadata and annotations can still be fetched.
-Saved R manifests are reused across preprocessing steps. The
-exploration JSON manifest includes a broader cohort and is not substituted for
-the reference pipeline's female-only GDC query.
+The local `data` directory is a symlink to `../data`, the single
+Btrfs-compressed data directory of the surrounding workspace. Its `external/`
+subdirectory holds the downloaded STAR expression and SeSAMe methylation files,
+which are shared with the exploration repository; `interim/` and `processed/`
+hold this pipeline's outputs. Preprocessing checks the raw assay files against
+their manifests and stops if a required file is missing or invalid. Cohort
+metadata and annotations can still be fetched. Saved R manifests are reused
+across preprocessing steps.
 
 With the reference environment activated, run `./runReference.sh`. It checks
 the required R and Python packages, runs preprocessing and network inference
-in sequence, and writes `data/processed/Pooled5/paper_comparison.json`. It uses
-one numerical thread for R preprocessing and two for the DRAGON fit. It applies
-a 2048 MiB virtual address-space
-limit per process. It stops if less than that limit plus a 768 MiB reserve is
-available at startup, or if a stage fails. This conservative limit may reject
-an allocation even when physical RAM remains; it is not a measured RAM
-requirement. Full figure/pathway postprocessing is a separate
-`./runPostprocessing.sh` step after the network comparison.
+in sequence, and writes `data/processed/Pooled5/paper_comparison.json`. Full
+figure/pathway postprocessing is a separate `./runPostprocessing.sh` step after
+the network comparison.
+
+Every run script sources `src/environments/resources.sh`, which defines the
+resource limits for a 2-core, 8 GB machine in one place:
+
+- two numerical threads (BLAS, OpenMP, numexpr, data.table), one per
+  physical core;
+- a start check that stops if less than 1024 MiB is available;
+- a 2048 MiB virtual address-space limit per process (override with
+  `DRAGON_MAX_VMEM_MB`). This limit may reject an allocation even when
+  physical RAM remains; it is a safety cap, not a measured requirement.
 
 The local Conda environment lives under `.conda/dragon_env`. It uses R 4.2.0,
 Python 3.9.0, and netZooPy 0.8.1. The `.conda/python-compat` directory supplies

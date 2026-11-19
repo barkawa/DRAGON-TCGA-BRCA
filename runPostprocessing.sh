@@ -1,5 +1,7 @@
 #!/bin/bash
 set -euo pipefail
+cd "$(dirname "$0")"
+source src/environments/resources.sh
 
 Rscript src/postprocessing/0.full-postprocess.R
 Rscript src/postprocessing/1.tf_nbhds.R
