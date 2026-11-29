@@ -106,3 +106,15 @@ environment, missing inputs, and paper comparison targets.
 
 
 
+
+### Runtime scaling
+
+`./runScalingBenchmark.sh` (same environment) times the DRAGON fit, meaning the
+penalty estimation plus the partial correlation and without p-values, for 13
+real and 11 synthetic variable counts, up to p = 11,472. The largest sizes need
+about 5 GB of RAM, so run it on a machine with enough free memory and a raised
+cap: `DRAGON_MAX_VMEM_MB=8192 ./runScalingBenchmark.sh`. It then fits a runtime
+curve and writes
+`reports/complexity/dragon_scaling.{png,pdf}`, the timings table, and the log.
+[`dragon_scaling.txt`](reports/complexity/dragon_scaling.txt) describes the
+chart and the result: O(p³) for a fixed number of samples.

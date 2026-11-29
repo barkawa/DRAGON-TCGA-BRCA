@@ -1,0 +1,40 @@
+DRAGON fit runtime grows with the cube of the number of variables, O(p³).
+
+The chart (dragon_scaling.png / .pdf) shows how long the main DRAGON
+algorithm takes as the number of variables p grows from 358 to 11,472, with the
+number of samples fixed at n = 770. Both axes are logarithmic, so any power law
+would appear as a straight line whose slope is its exponent.
+
+What was timed: estimate_penalty_parameters_dragon (choosing the two shrinkage
+values) followed by get_partial_correlation_dragon (shrunken covariance,
+condition-number check, inversion, rescaling), from netZooPy 0.8.1 as called by
+src/processing/2.runDragon.py. The p-value step is not included.
+
+Points: filled dots are random column subsets of the real TCGA-BRCA
+methylation and expression data (at most 2,868 variables exist). Open circles
+are synthetic standard-normal data of the same shape, which extend the range.
+Where both were measured (p = 2,028 to 2,868) they agree within 6 %, because
+the cost depends on matrix shapes, not on the values. Each point is the fastest
+of 5 runs on archpc (Ryzen 5 3600, 6 BLAS threads). The fastest run is used
+because disturbances only add time: above p ≈ 4,000 the first run of a size is
+always slower (up to 1.5×), as the kernel frees page cache and supplies fresh
+pages for arrays of up to 1 GB each.
+
+Curve: a single power law t = c·p^k does not fit; its errors reach 48 % at
+both ends, and the local slope rises from about 2 to 3. The solid line is the
+cost model read off the code, t = a + b·p² + d·p³, fitted with non-negative
+coefficients on relative errors:
+    t = 0.0032 s + 5.6·10⁻⁸·p² + 8.8·10⁻¹²·p³
+(root mean square error 4.7 %, largest 10 %). The dotted lines are its two
+growing terms. The p² term comes from the n × p matrix products (covariance
+matrices), each costing about n·p² operations. The p³ term comes from the SVD
+in the condition-number check and the inversion of the p × p matrix.
+
+Complexity: the fastest-growing term decides big-O, so the fit costs O(p³) for
+fixed n, and O(n·p² + p³) in general. The p³ term overtakes the p² term at
+about p = 6,350, inside the measured range, and the slope between the
+largest sizes is 2.97 and 3.06.
+
+Memory: peak RSS also grows like p², about 1.3 GB at p = 5,736 and an
+estimated 5 GB at p = 11,472. These sizes ran with DRAGON_MAX_VMEM_MB=8192; the
+default 2,048 MiB cap allows up to about p = 4,000.
