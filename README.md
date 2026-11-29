@@ -71,6 +71,30 @@ inputs are the HM450 probe annotation, the Lambert TF list, and the packaged
 TCGAbiolinks PanCancerAtlas subtype table. Metadata and these annotations
 require network access on the first run.
 
+### Fitting from Parquet
+
+The fit accepts the two cleaned Parquet files from the
+[Polars pipeline](../exploration/README.md#dragon-preprocessing). From the
+reference repository root, install the optional reader into the existing
+Python 3.9 environment and pass the two files directly.
+
+```bash
+export PATH="$PWD/.conda/dragon_env/bin:$PATH"
+export PYTHONPATH="$PWD/.conda/python-compat"
+export MPLCONFIGDIR="$PWD/.conda/matplotlib"
+python -m pip install --no-deps --only-binary=:all: pyarrow==21.0.0
+
+polars_run=data/interim/polars/REPLACE_WITH_RUN_DIRECTORY
+python src/processing/2.runDragon.py \
+  "$polars_run/gene_expression_processed.parquet" \
+  "$polars_run/methylation_processed_npn.parquet" \
+  Pooled5-polars
+```
+
+The positional arguments are expression, methylation, and the name of the
+output directory under `data/processed/`. Use a unique output name for each fit.
+The standard `runReference.sh` route still reads the R-generated TSV inputs.
+
 The local runner corrects the reversed layer dimensions in the original
 p-value call: methylation comes first in the partial correlation matrix, so
 `p1` must count methylation variables. To investigate the published script's

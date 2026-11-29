@@ -4,16 +4,34 @@ import os
 import sys
 import json
 from importlib.metadata import version
+from pathlib import Path
+from time import perf_counter
 
-#expr_file = "../../data/interim/gene_expression_processed.tsv"
-#meth_file = "../../data/interim/methylation_processed.tsv"
+
+def read_model_input(path):
+    if Path(path).suffix.lower() != ".parquet":
+        return pandas.read_table(path, header=0, index_col=0)
+
+    try:
+        matrix = pandas.read_parquet(path, engine="pyarrow")
+    except ImportError as error:
+        raise SystemExit(
+            "Reading Parquet requires PyArrow. In the reference environment, "
+            "run: python -m pip install --no-deps pyarrow==21.0.0"
+        ) from error
+    if "TCGA_barcode" not in matrix.columns:
+        raise ValueError(f"Missing TCGA_barcode column in {path}")
+    return matrix.set_index("TCGA_barcode", verify_integrity=True)
+
 
 expr_file = sys.argv[1]
 meth_file = sys.argv[2]
 out_dir = sys.argv[3]
 
-expr = pandas.read_table(expr_file,header=0,index_col=0)
-meth = pandas.read_table(meth_file,header=0,index_col=0)
+input_started = perf_counter()
+expr = read_model_input(expr_file)
+meth = read_model_input(meth_file)
+print(f"Model input loading: {perf_counter() - input_started:.3f} s", flush=True)
 
 # which ids are in both?
 all_data = pandas.merge(expr,meth,on="TCGA_barcode",how="inner",validate="one_to_one")
