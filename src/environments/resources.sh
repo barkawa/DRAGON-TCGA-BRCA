@@ -1,18 +1,26 @@
 # Resource limits shared by every pipeline stage.
 # Source this file from a run script; do not execute it directly.
 #
-# Target machine: 2 physical cores (4 hardware threads) and 8 GB RAM.
+# Memory limits target the smallest machine: 2 physical cores and 8 GB RAM.
 
 # --- Threads -----------------------------------------------------------------
-# Numerical libraries get one thread per physical core. The two extra hardware
-# threads share the same floating-point units, so a third or fourth BLAS thread
-# adds contention instead of speed and leaves no headroom for the desktop.
-export OPENBLAS_NUM_THREADS=2
-export OMP_NUM_THREADS=2
-export MKL_NUM_THREADS=2
-export VECLIB_MAXIMUM_THREADS=2
-export NUMEXPR_NUM_THREADS=2
-export R_DATATABLE_NUM_THREADS=2
+# Numerical libraries get one thread per physical core of the machine the run
+# happens on (2 on the laptop, 6 on archpc). Hyperthreads share the same
+# floating-point units, so extra BLAS threads beyond the core count add
+# contention instead of speed and leave no headroom for the desktop.
+#
+# `lscpu --parse=Core,Socket` prints one line per hardware thread with its core
+# and socket number. Two hyperthreads of one core print the same pair, so the
+# number of unique pairs is the number of physical cores.
+physical_cores=$(lscpu --parse=Core,Socket | grep --invert-match '^#' |
+  sort --unique | wc --lines)
+
+export OPENBLAS_NUM_THREADS=$physical_cores
+export OMP_NUM_THREADS=$physical_cores
+export MKL_NUM_THREADS=$physical_cores
+export VECLIB_MAXIMUM_THREADS=$physical_cores
+export NUMEXPR_NUM_THREADS=$physical_cores
+export R_DATATABLE_NUM_THREADS=$physical_cores
 
 # --- Memory ------------------------------------------------------------------
 # Measured peaks (reports/reproduction/status.md): preprocessing 423 MiB RSS,

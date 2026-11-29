@@ -45,10 +45,10 @@ figure/pathway postprocessing is a separate `./runPostprocessing.sh` step after
 the network comparison.
 
 Every run script sources `src/environments/resources.sh`, which defines the
-resource limits for a 2-core, 8 GB machine in one place:
+resource limits in one place:
 
-- two numerical threads (BLAS, OpenMP, numexpr, data.table), one per
-  physical core;
+- one numerical thread (BLAS, OpenMP, numexpr, data.table) per physical core
+  of the machine the run happens on, counted with `lscpu`;
 - a start check that stops if less than 1024 MiB is available;
 - a 2048 MiB virtual address-space limit per process (override with
   `DRAGON_MAX_VMEM_MB`). This limit may reject an allocation even when
