@@ -47,3 +47,9 @@ data/external/tcga_BRCA_methylation/*
 
 # giant illumina manifest
 data/external/humanmethylation450_15017482_v1-2.csv
+
+# Python port: local data link, uv environment, bytecode, partial downloads
+/data
+.venv/
+__pycache__/
+*.part
