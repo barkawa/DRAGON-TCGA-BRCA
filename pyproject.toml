@@ -1,0 +1,49 @@
+[project]
+name = "dragon-brca"
+version = "0.1.0"
+description = "Python port of the DRAGON TCGA-BRCA pipeline"
+readme = "README.md"
+# netZooPy 0.11 needs numpy<2, and NumPy 1.26 has wheels only up to Python 3.12.
+requires-python = "==3.12.*"
+dependencies = [
+    # A1: downloaders
+    "httpx",
+    # pyarrow 26 needs NumPy 2, and netZooPy keeps us on NumPy 1.26.
+    "pyarrow<26",
+    "rdata",
+    "tqdm",
+    # A2/B: preprocessing and processing notebook
+    "polars",
+    "numpy",
+    "scipy",
+    "jupyterlab",
+    "jupytext",
+    "netzoopy",
+    # netZooPy imports torch for another of its methods; the CPU build (see the
+    # index below) avoids several GB of CUDA libraries.
+    "torch",
+    # netZooPy still imports pkg_resources, which setuptools 81 removes.
+    "setuptools<81",
+    # C: charts in the analysis notebooks
+    "matplotlib",
+]
+
+[dependency-groups]
+dev = ["pytest"]
+
+[build-system]
+requires = ["uv_build>=0.9,<0.14"]
+build-backend = "uv_build"
+
+# Take torch only from the PyTorch CPU index. `explicit = true` means this index
+# is used for nothing else, so all other packages still come from PyPI.
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
