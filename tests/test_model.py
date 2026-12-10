@@ -4,6 +4,9 @@ import numpy as np
 import polars as pl
 import pytest
 
+from netZooPy.dragon import dragon
+from scipy import special
+
 from dragon_brca import model
 
 
@@ -96,8 +99,9 @@ def test_fit_dragon_small_smoke():
     assert set(fit.seconds) == {
         "estimate_penalty_parameters_dragon",
         "get_partial_correlation_dragon",
-        "estimate_p_values_dragon",
+        "estimate_p_values",
     }
+    assert len(fit.kappa) == 3
 
     edges = fit.edges()
     assert edges.height == 7 * 6 // 2
@@ -113,3 +117,39 @@ def test_fit_dragon_rejects_mismatched_samples():
     expr = model.clean_expression(data.reverse())
     with pytest.raises(ValueError):
         model.fit_dragon(meth, expr)
+
+
+def netzoopy_p_value(r, scale, kappa):
+    """netZooPy's formula for one p-value (hypergeometric function)."""
+    denominator = special.beta(1 / 2, (kappa - 1) / 2) * scale
+    return 1 - 2 * abs(r) * special.hyp2f1(1 / 2, (3 - kappa) / 2, 3 / 2, (r / scale) ** 2) / denominator
+
+
+def test_null_p_values_match_netzoopy_formula():
+    r = np.array([-0.3, -0.05, 0.0, 0.01, 0.2])
+    scale, kappa = 0.9, 40.0
+    expected = [netzoopy_p_value(value, scale, kappa) for value in r]
+    np.testing.assert_allclose(model.null_p_values(r, scale, kappa), expected, rtol=1e-9)
+
+
+def test_null_p_values_stay_finite_for_large_kappa():
+    # SciPy's hyp2f1 gives NaN here; the incomplete beta function does not.
+    assert np.isnan(netzoopy_p_value(0.01, 0.9, 50_000))
+    p = model.null_p_values(np.array([0.0, 0.001, 0.01, 0.03]), 0.9, 50_000)
+    assert np.isfinite(p).all()
+    assert p[0] == 1 and np.all(np.diff(p) < 0)
+
+
+def test_estimate_p_values_matches_netzoopy():
+    rng = np.random.default_rng(2)
+    n, p1, p2 = 80, 5, 4
+    X1 = rng.standard_normal((n, p1))
+    X2 = rng.standard_normal((n, p2)) + 0.5 * X1[:, :p2]
+    lambdas, _ = dragon.estimate_penalty_parameters_dragon(X1, X2)
+    lambdas = (float(lambdas[0]), float(lambdas[1]))
+    r = dragon.get_partial_correlation_dragon(X1, X2, lambdas)
+
+    p_adjusted, p_value, _kappa = model.estimate_p_values(r, n, p1, p2, lambdas)
+    expected_adjusted, expected_p = dragon.estimate_p_values_dragon(r, n, p1, p2, lambdas)
+    np.testing.assert_allclose(p_value, expected_p, rtol=1e-6, atol=1e-12)
+    np.testing.assert_allclose(p_adjusted, expected_adjusted, rtol=1e-6, atol=1e-12)

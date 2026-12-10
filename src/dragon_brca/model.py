@@ -30,7 +30,7 @@ from dataclasses import dataclass
 import numpy as np
 import polars as pl
 from netZooPy.dragon import dragon
-from scipy import stats
+from scipy import special, stats
 
 SAMPLE_ID = "TCGA_barcode"
 METHYLATION_SUFFIX = "_methylation"
@@ -183,6 +183,106 @@ def clean_expression(data: pl.DataFrame, features: list[str] | None = None) -> p
 
 
 # --------------------------------------------------------------------------
+# p-values of the partial correlations
+# --------------------------------------------------------------------------
+
+# netZooPy averages its kappa estimate over simulations with these seeds.
+KAPPA_SEEDS = range(10)
+
+
+def estimate_kappa(n: int, p1: int, p2: int, lambdas: tuple[float, float]) -> tuple[float, float, float]:
+    """Degrees of freedom kappa of the null distribution, one per block.
+
+    Uses netZooPy's `estimate_kappa_dragon`, averaged over 10 simulation
+    seeds exactly as `dragon.estimate_p_values_dragon` does: it simulates
+    data without any true association, fits DRAGON with the given lambdas,
+    and finds kappa by maximum likelihood. Returns (kappa11, kappa22,
+    kappa12) for the methylation, expression and cross blocks. Raises
+    netZooPy's "Unable to optimize kappa" error when the maximum lies outside
+    netZooPy's search interval (1, 1000 n), which happens for small n.
+    """
+    estimates = [dragon.estimate_kappa_dragon(n, p1, p2, lambdas, seed) for seed in KAPPA_SEEDS]
+    kappa = np.mean(estimates, axis=0)
+    return float(kappa[0]), float(kappa[1]), float(kappa[2])
+
+
+def null_p_values(r: np.ndarray, scale: float, kappa: float) -> np.ndarray:
+    """Two-sided p-values of r under DRAGON's null distribution.
+
+    Under the null hypothesis (no association), a shrunken partial
+    correlation r lies in (-scale, scale) with density proportional to
+    `(1 - (r / scale)^2)^((kappa - 3) / 2)`. Then `u = (r / scale)^2`
+    follows a Beta(1/2, (kappa - 1) / 2) distribution, so
+
+        p = P(|R| >= |r|) = P(U >= u) = I_{1 - u}((kappa - 1) / 2, 1/2),
+
+    the regularized incomplete beta function (`scipy.special.betainc`).
+
+    This is the same distribution that netZooPy uses, but netZooPy evaluates
+    it with a hypergeometric function, `scipy.special.hyp2f1(1/2, (3 - kappa)
+    / 2, 3/2, u)`, one pair at a time in a Python loop. SciPy's hyp2f1 returns
+    NaN once kappa exceeds about 20,000, which happens for strongly shrunken
+    (small-n) networks; netZooPy then reports NaN for every pair of the block.
+    `betainc` is stable for any kappa and works on the whole array at once.
+
+    With lambda = 1 the layer is shrunk completely, every r is 0 and scale is
+    0; then all p-values are 1, as in netZooPy.
+    """
+    if scale == 0:
+        return np.ones_like(r)
+    u = np.clip((r / scale) ** 2, 0.0, 1.0)
+    return special.betainc((kappa - 1) / 2, 0.5, 1.0 - u)
+
+
+def estimate_p_values(
+    r: np.ndarray, n: int, p1: int, p2: int, lambdas: tuple[float, float]
+) -> tuple[np.ndarray, np.ndarray, tuple[float, float, float]]:
+    """Raw and Benjamini-Hochberg adjusted p-values for a DRAGON fit.
+
+    Follows `dragon.estimate_p_values_dragon`: kappa per block from
+    `estimate_kappa`, the null distribution of each block with its own
+    scale (1 - lambda1, 1 - lambda2, and sqrt((1 - lambda1)(1 - lambda2)) for
+    cross pairs), and the BH adjustment separately within each block. Only
+    the evaluation of the null distribution differs (see `null_p_values`).
+
+    Returns (p_adjusted, p_value, kappa); the matrices are symmetric, with
+    the methylation features first and 0 on the diagonal.
+    """
+    kappa = estimate_kappa(n, p1, p2, lambdas)
+    scales = (
+        1.0 - lambdas[0],
+        1.0 - lambdas[1],
+        np.sqrt((1.0 - lambdas[0]) * (1.0 - lambdas[1])),
+    )
+
+    p = p1 + p2
+    is_methylation = np.arange(p) < p1
+    rows, columns = np.triu_indices(p, k=1)
+    # Block of each upper-triangle pair: 0 methylation, 1 expression, 2 cross.
+    block = np.where(
+        is_methylation[rows] & is_methylation[columns], 0,
+        np.where(~is_methylation[rows] & ~is_methylation[columns], 1, 2),
+    )
+
+    p_value = np.zeros(len(rows))
+    p_adjusted = np.zeros(len(rows))
+    for b in range(3):
+        in_block = block == b
+        if not in_block.any():
+            continue
+        p_block = null_p_values(r[rows[in_block], columns[in_block]], scales[b], kappa[b])
+        p_value[in_block] = p_block
+        p_adjusted[in_block] = stats.false_discovery_control(p_block, method="bh")
+
+    def to_matrix(values):
+        matrix = np.zeros((p, p))
+        matrix[rows, columns] = values
+        return matrix + matrix.T
+
+    return to_matrix(p_adjusted), to_matrix(p_value), kappa
+
+
+# --------------------------------------------------------------------------
 # DRAGON fit (B3)
 # --------------------------------------------------------------------------
 
@@ -201,13 +301,16 @@ class DragonFit:
       the three blocks separately: methylation-methylation pairs,
       expression-expression pairs and methylation-expression pairs.
     - `lambdas`: the shrinkage penalties (methylation, expression).
-    - `seconds`: wall time of each netZooPy call.
+    - `kappa`: degrees of freedom of the null distribution per block
+      (methylation, expression, cross).
+    - `seconds`: wall time of each step.
     """
 
     samples: list[str]
     methylation_features: list[str]
     expression_features: list[str]
     lambdas: tuple[float, float]
+    kappa: tuple[float, float, float]
     partial_correlation: np.ndarray
     p_value: np.ndarray
     p_adjusted: np.ndarray
@@ -246,17 +349,22 @@ class DragonFit:
 
 
 def fit_dragon(methylation: pl.DataFrame, expression: pl.DataFrame) -> DragonFit:
-    """Fit DRAGON with netZooPy: penalties, partial correlations, p-values.
+    """Fit DRAGON: penalties and partial correlations (netZooPy), p-values.
 
     `methylation` and `expression` are the outputs of `clean_methylation` and
     `clean_expression` for the same samples in the same order. Methylation is
     the first layer in all three calls, so p1 is the number of methylation
     features.
 
-    netZooPy's errors are not caught. The p-value step estimates the degrees
-    of freedom (kappa) by maximum likelihood on simulated data; with few
-    samples and many features this can fail with "Unable to optimize kappa".
-    The error then gets a note with n, p1 and p2.
+    The p-values come from `estimate_p_values`: netZooPy's kappa estimate,
+    but a numerically stable evaluation of the null distribution in place of
+    `dragon.estimate_p_values_dragon` (whose hypergeometric function gives
+    NaN for large kappa, i.e. for strongly shrunken networks).
+
+    netZooPy's errors are not caught. The kappa estimate is a maximum
+    likelihood fit on simulated data; with few samples and many features it
+    can fail with "Unable to optimize kappa". The error then gets a note with
+    n, p1 and p2.
     """
     if not methylation[SAMPLE_ID].equals(expression[SAMPLE_ID]):
         raise ValueError("methylation and expression must have the same samples in the same order")
@@ -278,20 +386,21 @@ def fit_dragon(methylation: pl.DataFrame, expression: pl.DataFrame) -> DragonFit
     r = dragon.get_partial_correlation_dragon(X1, X2, lambdas)
     seconds["get_partial_correlation_dragon"] = time.perf_counter() - start
 
-    # 3. p-values from the null distribution of r; returns (adjusted, raw).
+    # 3. p-values from the null distribution of r (kappa estimate included).
     start = time.perf_counter()
     try:
-        p_adjusted, p_value = dragon.estimate_p_values_dragon(r, n, p1, p2, lambdas)
+        p_adjusted, p_value, kappa = estimate_p_values(r, n, p1, p2, lambdas)
     except Exception as error:
         error.add_note(f"fit_dragon: p-value estimation failed for n={n}, p1={p1}, p2={p2}")
         raise
-    seconds["estimate_p_values_dragon"] = time.perf_counter() - start
+    seconds["estimate_p_values"] = time.perf_counter() - start
 
     return DragonFit(
         samples=methylation[SAMPLE_ID].to_list(),
         methylation_features=methylation.drop(SAMPLE_ID).columns,
         expression_features=expression.drop(SAMPLE_ID).columns,
         lambdas=lambdas,
+        kappa=kappa,
         partial_correlation=r,
         p_value=p_value,
         p_adjusted=p_adjusted,
