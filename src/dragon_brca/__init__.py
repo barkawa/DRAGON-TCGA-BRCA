@@ -5,4 +5,5 @@ Modules:
     resources  thread limits from the number of physical CPU cores
     http       plain file downloads
     gdc        GDC API: file queries, batched archive downloads, archive reading
+    download   one downloader per external dataset (CLI: python -m dragon_brca.download)
 """

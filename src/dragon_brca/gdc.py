@@ -141,6 +141,80 @@ def data_release() -> str:
 
 
 # ---------------------------------------------------------------------------
+# Per-file metadata columns (shared by the methylation and expression tables)
+# ---------------------------------------------------------------------------
+
+# Fields to request in addition to REQUIRED_FILE_FIELDS. Each TCGA assay file
+# belongs to one case, one sample and one aliquot (checked for both datasets
+# against the live API), so the nested lists in a hit all have length 1.
+FILE_METADATA_FIELDS = [
+    "cases.case_id",
+    "cases.submitter_id",
+    "cases.demographic.sex_at_birth",
+    "cases.samples.submitter_id",
+    "cases.samples.sample_type",
+    "associated_entities.entity_submitter_id",  # the aliquot barcode
+]
+
+# A string type whose values are stored once in a dictionary and referenced by
+# small integer indices. A file's metadata repeats on each of its ~486k rows,
+# so this makes the repetition almost free, in memory and on disk.
+DICT_STRING = pa.dictionary(pa.int32(), pa.string())
+
+# The metadata columns that come first in every assay table, one value per file.
+FILE_METADATA_SCHEMA = pa.schema(
+    [
+        ("file_id", DICT_STRING),
+        ("case_id", DICT_STRING),
+        ("case_submitter_id", DICT_STRING),  # e.g. TCGA-E2-A1LG
+        ("sample_submitter_id", DICT_STRING),  # e.g. TCGA-E2-A1LG-01A
+        ("sample_type", DICT_STRING),  # e.g. Primary Tumor, Solid Tissue Normal
+        ("aliquot_submitter_id", DICT_STRING),  # e.g. TCGA-E2-A1LG-01A-21D-A14N-05
+        ("sex_at_birth", DICT_STRING),  # female, male, or null if not recorded
+    ]
+)
+
+
+def file_metadata(file: dict) -> dict[str, str | None]:
+    """Flatten the nested metadata of one file hit into the metadata columns.
+
+    A hit looks like ``{"file_id": ..., "cases": [{"case_id": ...,
+    "samples": [{...}], "demographic": {...}}], "associated_entities":
+    [{...}]}``. A few cases have no demographic record, so ``sex_at_birth``
+    can be missing; it becomes None (null in the table).
+    """
+    case = file["cases"][0]
+    sample = case["samples"][0]
+    aliquot = file["associated_entities"][0]
+    return {
+        "file_id": file["file_id"],
+        "case_id": case["case_id"],
+        "case_submitter_id": case["submitter_id"],
+        "sample_submitter_id": sample["submitter_id"],
+        "sample_type": sample["sample_type"],
+        "aliquot_submitter_id": aliquot["entity_submitter_id"],
+        "sex_at_birth": case.get("demographic", {}).get("sex_at_birth"),
+    }
+
+
+def add_file_metadata(file: dict, table: pa.Table) -> pa.Table:
+    """Put the metadata columns of ``file`` in front of ``table``.
+
+    Every metadata column holds the same value on all rows. It is built as a
+    dictionary array: a dictionary with that one value, and an index (0) per
+    row.
+    """
+    n_rows = table.num_rows
+    columns = {}
+    for name, value in file_metadata(file).items():
+        repeated = pa.repeat(pa.scalar(value, pa.string()), n_rows)
+        columns[name] = repeated.dictionary_encode()
+    for name in table.column_names:
+        columns[name] = table[name]
+    return pa.table(columns)
+
+
+# ---------------------------------------------------------------------------
 # Batching
 # ---------------------------------------------------------------------------
 
