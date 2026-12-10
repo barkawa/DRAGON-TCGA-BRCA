@@ -58,6 +58,10 @@ BATCH_TARGET_BYTES = 50 * 1024 * 1024
 # (measured up to 32 without errors).
 DEFAULT_CONNECTIONS = 16
 
+# Attempts per batch download when the connection fails (network errors
+# only). A few attempts cover the GDC's occasional dropped connections.
+DOWNLOAD_ATTEMPTS = 3
+
 # Fields every file query needs, because batching and validation use them.
 REQUIRED_FILE_FIELDS = ["file_id", "file_name", "file_size", "md5sum"]
 
@@ -268,12 +272,27 @@ def download_batch(
     sent in chunks without a total length, so it cannot be resumed; an
     interrupted batch is downloaded again from the start.
 
+    A network error (``httpx.TransportError``) is retried up to
+    ``DOWNLOAD_ATTEMPTS`` times in total. The GDC now and then closes a
+    connection without sending a response, typically right at the start of a
+    run when many requests open at once; without a retry, one such hiccup
+    stops the whole run.
+
     ``"compress": true`` is needed for batches of a single file: without it,
     the GDC sends that file as it is instead of an archive.
     """
     ids = [file["file_id"] for file in batch]
-    with client.stream("POST", "/data", json={"ids": ids, "compress": True}) as response:
-        return save_response(response, dest, on_chunk)
+    for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
+        try:
+            with client.stream("POST", "/data", json={"ids": ids, "compress": True}) as response:
+                return save_response(response, dest, on_chunk)
+        except httpx.TransportError as error:
+            # Network-level failures only (dropped connection, timeout);
+            # HTTP error statuses are not retried. save_response has already
+            # deleted the .part file, so the next attempt starts from scratch.
+            if attempt == DOWNLOAD_ATTEMPTS:
+                raise
+            tqdm.write(f"{dest.name}: {error!r}, attempt {attempt + 1} of {DOWNLOAD_ATTEMPTS}")
 
 
 class _Cancelled(Exception):
@@ -290,8 +309,9 @@ def download_batches(
     Runs ``connections`` downloads in parallel threads that share one HTTP
     client. If any download fails (or the user presses Ctrl-C), the other
     threads are stopped and the error is raised; the completed archives stay,
-    so the next run continues where this one stopped. There are no automatic
-    retries: re-running is the retry.
+    so the next run continues where this one stopped. Each batch retries
+    network errors a few times (see ``download_batch``); anything beyond that
+    is handled by re-running.
     """
     # Leftovers of an interrupted run. Partial downloads are never resumed.
     for stale in download_dir.glob("*.part"):
