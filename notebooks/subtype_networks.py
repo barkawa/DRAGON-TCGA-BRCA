@@ -164,8 +164,8 @@ record_step("1 Split", step_start)
 # ## 2. Fitting with a cache
 #
 # **About the p-values.** A first run of this notebook used netZooPy's
-# `estimate_p_values_dragon`, as `pipeline.ipynb` did. For the subtype
-# networks it returned **NaN for every pair** of whole blocks (LumB and Basal:
+# `estimate_p_values_dragon`, as `pipeline.ipynb` then also did. For the
+# subtype networks it returned **NaN for every pair** of whole blocks (LumB and Basal:
 # all three blocks; LumA: the methylation block). The cause is numerical: the
 # null distribution of r has a degrees-of-freedom parameter κ, which is large
 # when a network is strongly shrunken (large λ, i.e. small n), and SciPy's
@@ -178,8 +178,9 @@ record_step("1 Split", step_start)
 # `estimate_kappa_dragon`) and the same null distribution, but evaluated with
 # the regularized incomplete beta function, which is stable for any κ. On the
 # pooled network both give the same edges at FDR < 0.005 and < 0.05 (checked
-# on the stored pooled p-values; `tests/test_model.py` compares both on small
-# data). It is also much faster: no Python loop over 4.1M pairs.
+# against the pooled network's earlier netZooPy p-values;
+# `tests/test_model.py` compares both on small data). It is also much faster:
+# no Python loop over 4.1M pairs.
 #
 # **Cache.** One fit still takes about a minute (mostly the κ estimate, which
 # refits DRAGON on 10 simulated datasets), and this notebook needs a dozen.

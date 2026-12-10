@@ -32,7 +32,7 @@
 #
 # 1. Clean methylation: drop TFs with many missing values, impute, transform.
 # 2. Clean expression: drop TFs that are hardly expressed, log-transform.
-# 3. Fit DRAGON (netZooPy) and write the network.
+# 3. Fit DRAGON (mostly netZooPy) and write the network.
 # 4. Compare our network with the reference network `Pooled5`.
 #
 # The R scripts on `master` (`src/preprocessing/2–7`, `src/processing/0–2`)
@@ -551,24 +551,33 @@ record_step("B2 Clean expression", step_start)
 # %% [markdown]
 # ## B3. DRAGON fit
 #
-# `model.fit_dragon` makes the three netZooPy calls of `2.runDragon.py`, with
+# `model.fit_dragon` follows the three steps of `2.runDragon.py`, with
 # methylation as the first layer in all of them:
 #
-# 1. `estimate_penalty_parameters_dragon`: one shrinkage penalty λ per layer.
-#    The covariance matrix is shrunk towards its diagonal, by λ₁ within the
-#    methylation block, λ₂ within the expression block and √((1−λ₁)(1−λ₂))
-#    between them. The λs minimize an estimate of the risk (expected squared
-#    error).
-# 2. `get_partial_correlation_dragon`: invert the shrunken covariance matrix
-#    and turn the precision matrix into partial correlations.
-# 3. `estimate_p_values_dragon`: p-values from the null distribution of the
-#    shrunken partial correlations, whose degrees of freedom (κ) are estimated
-#    on simulated data. The adjusted p-values are **Benjamini–Hochberg FDR**
-#    values, computed separately within each block (methylation–methylation,
-#    expression–expression, methylation–expression).
+# 1. `estimate_penalty_parameters_dragon` (netZooPy): one shrinkage penalty λ
+#    per layer. The covariance matrix is shrunk towards its diagonal, by λ₁
+#    within the methylation block, λ₂ within the expression block and
+#    √((1−λ₁)(1−λ₂)) between them. The λs minimize an estimate of the risk
+#    (expected squared error).
+# 2. `get_partial_correlation_dragon` (netZooPy): invert the shrunken
+#    covariance matrix and turn the precision matrix into partial
+#    correlations.
+# 3. `model.estimate_p_values`: p-values from the null distribution of the
+#    shrunken partial correlations. Its degrees of freedom κ (one per block)
+#    come from netZooPy's `estimate_kappa_dragon`, which fits DRAGON on
+#    simulated data without associations. The adjusted p-values are
+#    **Benjamini–Hochberg FDR** values, computed separately within each block
+#    (methylation–methylation, expression–expression, methylation–expression).
 #
-# The p-value step evaluates a hypergeometric function for each of the ~4.1M
-# pairs in a Python loop, so it is the slow one.
+# Step 3 is our own code, not netZooPy's `estimate_p_values_dragon`: it uses
+# the same κ and the same null distribution, but evaluates the distribution
+# with the regularized incomplete beta function. netZooPy uses a
+# hypergeometric function there, and SciPy's version returns NaN once κ
+# exceeds about 20,000. That does not happen for the pooled network, but it
+# does for the smaller subtype networks (`subtype_networks.ipynb`). On the
+# pooled network both ways give the same edges.
+#
+# The κ estimate (ten DRAGON fits on simulated data) is the slow part.
 #
 # **Outputs** in `data/python/processed/pooled/`:
 #
@@ -577,7 +586,8 @@ record_step("B2 Clean expression", step_start)
 #   significant ones), with `partial_correlation`, `p_value` and `p_adjusted`.
 #   `layers` says which block the pair belongs to; in a cross pair,
 #   `feature_1` is the methylation feature;
-# - `run_metadata.json`: n, p1, p2, λ, timings, netZooPy version.
+# - `run_metadata.json`: n, p1, p2, λ, κ, timings, netZooPy version, and how
+#   the p-values were computed.
 
 # %%
 step_start = time.perf_counter()
@@ -586,6 +596,7 @@ fit = model.fit_dragon(methylation_clean, expression_clean)
 
 print(f"λ methylation: {fit.lambdas[0]:.6f}")
 print(f"λ expression:  {fit.lambdas[1]:.6f}")
+print("κ (methylation, expression, cross): " + ", ".join(f"{k:,.0f}" for k in fit.kappa))
 for call, seconds in fit.seconds.items():
     print(f"{call:<36} {seconds:7.1f} s")
 
@@ -605,12 +616,15 @@ run_metadata = {
     "methylation_variables": len(fit.methylation_features),
     "expression_variables": len(fit.expression_features),
     "lambdas": list(fit.lambdas),
+    "kappa": list(fit.kappa),
     "seconds": fit.seconds,
     "netzoopy_version": version("netzoopy"),
     "features_before_cleaning": {
         "methylation": len(all_methylation),
         "expression": len(all_expression),
     },
+    "p_value": "model.estimate_p_values: netZooPy's kappa estimate, null distribution "
+    "evaluated with the regularized incomplete beta function",
     "p_adjusted": "Benjamini-Hochberg, separately per block",
 }
 (pooled_dir / "run_metadata.json").write_text(json.dumps(run_metadata, indent=2) + "\n")

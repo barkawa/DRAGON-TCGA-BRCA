@@ -56,7 +56,7 @@ src/dragon_brca/          the package
   paths.py                data/python/... paths, resolved from the repo root
   resources.py            thread limits from the number of physical cores
   http.py, gdc.py         plain downloads; GDC API queries and batch archives
-  model.py                clean_methylation, clean_expression, fit_dragon
+  model.py                clean_methylation, clean_expression, fit_dragon, p-values
   download/               one module per dataset, CLI in __main__.py
 tests/                    small synthetic tests
 notebooks/                Jupytext pairs: <name>.ipynb + <name>.py (percent format)
@@ -64,8 +64,9 @@ notebooks/                Jupytext pairs: <name>.ipynb + <name>.py (percent form
 
 - **Environment.** A uv project at the repo root, separate from the Conda
   environment of the R pipeline. Python is pinned to 3.12 because netZooPy
-  (used for the DRAGON fit) requires `numpy<2`. PyTorch comes from the CPU-only
-  index, and `setuptools<81` keeps `pkg_resources` available for netZooPy.
+  (used for the DRAGON fit; only the p-values are computed in `model.py`)
+  requires `numpy<2`. PyTorch comes from the CPU-only index, and
+  `setuptools<81` keeps `pkg_resources` available for netZooPy.
 - **Data.** `data/` is a local directory or symlink and is not versioned. All
   Python output goes under `data/python/`: `downloads/` (temporary archives),
   `parquet/` (downloaded datasets), `interim/` and `processed/` (notebook
