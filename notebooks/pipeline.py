@@ -12,42 +12,22 @@
 #     name: python3
 # ---
 
-# %% [markdown]
-# # DRAGON on TCGA-BRCA: from parquet to the network
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% [markdown]
+# DRAGON on TCGA-BRCA
+# ===================
 #
-# This notebook reimplements the reference pipeline in Python, one step per
-# section. It reads the parquet files that `python -m dragon_brca.download`
-# wrote to `data/python/parquet/` and writes its outputs to
-# `data/python/interim/` and `data/python/processed/`.
-#
-# **A2, preprocessing** (first part):
-#
-# 1. Cohort: which tumor samples we use, and one file per sample and layer.
-# 2. Probe → promoter gene: which 450K probes lie in a gene's promoter.
-# 3. Mean promoter methylation per transcription factor (TF).
-# 4. TF expression (TPM).
-# 5. The analysis dataset: one row per sample, all features side by side.
-#
-# **B, processing** (second part):
-#
-# 1. Clean methylation: drop TFs with many missing values, impute, transform.
-# 2. Clean expression: drop TFs that are hardly expressed, log-transform.
-# 3. Fit DRAGON (mostly netZooPy) and write the network.
-# 4. Compare our network with the reference network `Pooled5`.
-#
-# The R scripts on `master` (`src/preprocessing/2–7`, `src/processing/0–2`)
-# only tell us which steps exist and which constants they use. Each step here
-# is done in the simplest reasonable way, not copied line by line.
+# `python -m dragon_brca.download all` writes the inputs to
+# data/python/parquet/. This notebook fits one pooled network of
+# transcription factor (TF) expression and promoter methylation.
 
-# %% [markdown]
-# ## Setup
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% [markdown]
+# Setup
+# -----
 #
-# The thread limits (one thread per physical core) must be set before NumPy or
-# Polars is imported, because these libraries read them only once, when they
-# load. A small timer records how long each step takes; the last cell prints
-# the times.
+# NumPy and Polars read the thread limits when they load. Run this
+# cell before importing either in the kernel.
 
-# %%
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 from dragon_brca.resources import set_thread_limits
 
 thread_count = set_thread_limits()
@@ -61,44 +41,29 @@ from dragon_brca import paths
 print(f"Threads per numerical library: {thread_count}")
 print(f"Polars {pl.__version__}")
 
-# %%
-# Wall-clock seconds per step, filled by `record_step` below.
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 step_seconds = {}
 
 
 def record_step(name, start):
-    """Store and print the time since `start` (from time.perf_counter())."""
+    """Record and print seconds since a perf_counter() reading."""
     seconds = time.perf_counter() - start
     step_seconds[name] = seconds
     print(f"[{name}] {seconds:.1f} s")
 
 
-# The input tables. `scan_parquet` only opens the files; nothing is read
-# until a query is collected.
 methylation_path = paths.parquet_path("methylation")
 expression_path = paths.parquet_path("expression")
 
-# %% [markdown]
-# ## 1. Cohort
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% [markdown]
+# 1  Cohort
+# ---------
 #
-# We want **female primary tumors that have both methylation and expression**.
-#
-# - Normal tissue and the few metastases are left out: the network should
-#   describe one kind of tissue. Male breast cancers (a handful) are left out
-#   because they are biologically different and too few to model.
-# - Both filters use columns that are already in the assay tables
-#   (`sample_type`, `sex_at_birth`), so the clinical table is not needed.
-# - Samples are matched across the two layers by the **sample barcode**
-#   (`sample_submitter_id`, e.g. `TCGA-AR-A2LR-01A`). This is also the ID the
-#   reference network uses, so the final comparison can match samples directly.
-# - A sample can have several aliquots (several files) in one layer. We keep
-#   one, by a fixed and simple rule: the **smallest `file_id`**. Any other fixed
-#   rule would do as well; it only has to be deterministic.
-#
-# The assay tables are long (one row per file and probe or gene), so we first
-# reduce each one to one row per file.
+# The cohort consists of primary tumors from female patients with both
+# assays. Match by sample barcode. For each assay, pick the file with
+# the smallest file_id when a sample has multiple files.
 
-# %%
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 step_start = time.perf_counter()
 
 file_columns = [
@@ -112,24 +77,18 @@ file_columns = [
 
 
 def list_files(path):
-    """One row per file of a long assay table, with its sample metadata.
-
-    The metadata repeats on every row of a file, so `unique()` over these
-    columns gives one row per file. The columns are categorical, so this scan
-    is cheap even for the 435M-row methylation table.
-    """
+    """Return one row of sample metadata per assay file."""
     files = (
         pl.scan_parquet(path)
         .select(file_columns)
         .unique()
         .collect(engine="streaming")
     )
-    # Plain strings are easier to join and compare than categoricals.
     return files.with_columns(pl.col(file_columns).cast(pl.String))
 
 
 def choose_one_file_per_sample(files):
-    """Keep female primary tumors, then the smallest file_id per sample."""
+    """Select the lowest file_id per female primary tumor sample."""
     return (
         files.filter(
             (pl.col("sample_type") == "Primary Tumor")
@@ -150,11 +109,10 @@ for layer, files in [("methylation", methylation_files), ("expression", expressi
     print(f"\n{layer}: {files.height} files")
     print(counts)
 
-# %%
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 methylation_chosen = choose_one_file_per_sample(methylation_files)
 expression_chosen = choose_one_file_per_sample(expression_files)
 
-# The cohort: samples with a chosen file in both layers.
 cohort = (
     methylation_chosen.select(
         "sample_submitter_id",
@@ -189,28 +147,16 @@ print(f"Cohort (both layers): {cohort.height} samples from {cohort['case_id'].n_
 
 record_step("1 Cohort", step_start)
 
-# %% [markdown]
-# ## 2. Probe → promoter gene
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% [markdown]
+# 2  Map probes to promoters
+# --------------------------
 #
-# The probe annotation (Zhou lab, HM450, hg38, GENCODE v36) lists for every
-# probe the transcripts nearby: gene name and the distance from the probe to
-# the transcript's TSS (`distToTSS`). These are list columns, one entry per
-# transcript.
-#
-# **Sign of `distToTSS`.** The distance is strand-aware: **negative means
-# upstream** of the TSS (5′, on the side the promoter is), positive means inside
-# or downstream of the transcript. The cell below checks this on two genes:
-# for GAPDH (plus strand) the distance grows with the genomic position, for
-# TP53 (minus strand) it shrinks. The R script `2.mapProbes.R` uses the same
-# convention ("negative = upstream of TSS").
-#
-# **Rule** (constants from `2.mapProbes.R`): a probe belongs to a gene's
-# promoter if it lies up to 1,500 bp upstream of one of the gene's TSSs,
-# `-1500 < distToTSS < 0`. If transcripts of several genes qualify, the probe
-# goes to the gene with the closest TSS (the distance nearest to 0). Each
-# probe is mapped to at most one gene.
+# In the Zhou lab HM450 annotation (hg38, GENCODE v36), a negative
+# distToTSS puts the probe upstream on either strand. Use the window
+# from 2.mapProbes.R (-1500 < distToTSS < 0). Pick the closest start
+# site in that window, breaking ties by gene name.
 
-# %%
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 step_start = time.perf_counter()
 
 probe_annotation = pl.read_parquet(
@@ -218,11 +164,10 @@ probe_annotation = pl.read_parquet(
     columns=["probeID", "CpG_beg", "geneNames", "transcriptIDs", "distToTSS"],
 )
 
-# One row per (probe, transcript): "explode" unnests the list columns side by side.
+# Expand the aligned lists to one row per probe and transcript.
 probe_transcripts = probe_annotation.explode(["geneNames", "transcriptIDs", "distToTSS"])
 
-# Sign check: positions and distances of a few probes in the first transcript
-# of a plus-strand gene (GAPDH) and a minus-strand gene (TP53).
+# distToTSS rises with genomic position for GAPDH and falls for TP53.
 for gene in ["GAPDH", "TP53"]:
     gene_rows = probe_transcripts.filter(pl.col("geneNames") == gene)
     first_transcript = gene_rows["transcriptIDs"][0]
@@ -235,14 +180,11 @@ for gene in ["GAPDH", "TP53"]:
     print(f"{gene} ({first_transcript}), sorted by genomic position:")
     print(example)
 
-# %%
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 promoter_hits = probe_transcripts.filter(
     (pl.col("distToTSS") > -1500) & (pl.col("distToTSS") < 0)
 )
 
-# Closest TSS per probe: the largest (least negative) distance. Ties between
-# two genes at exactly the same distance are broken by gene name, so the
-# result does not depend on row order.
 probe_to_gene = (
     promoter_hits.sort(["probeID", "distToTSS", "geneNames"], descending=[False, True, False])
     .group_by("probeID", maintain_order=True)
@@ -262,22 +204,15 @@ print(f"Genes with >= 1 promoter probe:    {probe_to_gene['gene'].n_unique():>7,
 
 record_step("2 Probe -> promoter gene", step_start)
 
-# %% [markdown]
-# ## 3. Mean methylation per TF
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% [markdown]
+# 3  Mean promoter methylation
+# ----------------------------
 #
-# The TFs are the 1,639 human transcription factors of Lambert et al. (2018).
-# For each sample and TF, the feature is the **mean beta value over the TF's
-# promoter probes**. Missing betas (probes that failed in a sample) are skipped,
-# so the mean uses the probes that are there; if all of a TF's probes are
-# missing in a sample, the value is missing.
-#
-# The methylation table has 435M rows (895 files × ~486k probes), too many to
-# load. Polars therefore builds a lazy query: keep only cohort files and TF
-# promoter probes, attach the gene, and average per (file, gene). The
-# streaming engine runs it in chunks, so only the small result is held in
-# memory.
+# For each TF in Lambert et al. (2018), average its promoter probe
+# beta values within each sample. Skip missing probes. If every
+# probe is missing, the mean is missing too.
 
-# %%
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 step_start = time.perf_counter()
 
 tf_names = pl.read_parquet(paths.parquet_path("tf_names"))["tf_name"]
@@ -287,11 +222,10 @@ print(f"TFs in the Lambert list:              {tf_names.len():>6,}")
 print(f"TFs with >= 1 promoter probe:         {tf_probe_to_gene['gene'].n_unique():>6,}")
 print(f"Promoter probes of these TFs:         {tf_probe_to_gene.height:>6,}")
 
-# %%
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 methylation_long = (
     pl.scan_parquet(methylation_path)
     .select("file_id", "probe_id", "beta")
-    # Filter on the categorical columns first; this is where most rows go.
     .filter(
         pl.col("file_id").cast(pl.String).is_in(cohort["methylation_file_id"].implode())
         & pl.col("probe_id").cast(pl.String).is_in(tf_probe_to_gene["probe_id"].implode())
@@ -301,7 +235,7 @@ methylation_long = (
     .collect(engine="streaming")
 )
 
-# SeSAMe marks failed probes as NA. Treat NaN the same way, in case any exist.
+# Convert NaNs to nulls so Polars skips them in the mean.
 methylation_long = methylation_long.with_columns(pl.col("beta").fill_nan(None))
 print(f"Rows after filtering: {methylation_long.height:,} "
       f"({methylation_long['file_id'].n_unique()} files x "
@@ -309,14 +243,12 @@ print(f"Rows after filtering: {methylation_long.height:,} "
 print(f"Missing betas: {methylation_long['beta'].null_count():,} "
       f"({methylation_long['beta'].null_count() / methylation_long.height:.2%})")
 
-# %%
-# Mean over the probes of each TF promoter, per file. `mean` skips nulls.
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 methylation_per_tf = methylation_long.group_by("file_id", "gene").agg(
     pl.col("beta").mean().alias("mean_beta"),
     pl.col("beta").count().alias("probes_used"),
 )
 
-# Wide table: one row per file, one column per TF.
 methylation_wide = methylation_per_tf.pivot(
     on="gene", index="file_id", values="mean_beta"
 ).rename({"file_id": "methylation_file_id"})
@@ -330,20 +262,14 @@ del methylation_long
 
 record_step("3 Mean methylation per TF", step_start)
 
-# %% [markdown]
-# ## 4. TF expression
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% [markdown]
+# 4  TF expression
+# ----------------
 #
-# The expression feature is the **TPM** (transcripts per million) of each TF
-# gene. TPM normalizes for sequencing depth and gene length, so values are
-# comparable across samples; the log transform and filtering follow in step B.
-#
-# The STAR tables are indexed by Ensembl gene ID, the TF list by gene name.
-# A few gene names belong to more than one Ensembl ID; for those, the TPMs of
-# all IDs are **summed**, which gives the total expression of that gene name.
-# The four `N_*` counter rows of each file have no gene name and drop out with
-# the TF filter.
+# STAR reports unstranded TPM by Ensembl ID. Sum TPMs within a sample
+# when several IDs share a TF gene name.
 
-# %%
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 step_start = time.perf_counter()
 
 expression_long = (
@@ -363,7 +289,7 @@ print(f"TF gene names found in the expression data: {ids_per_name.height:,} of {
 print(f"Names with several Ensembl IDs (TPMs summed): {multi_id_names.height}")
 print(multi_id_names)
 
-# %%
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 expression_per_tf = expression_long.group_by("file_id", "gene_name").agg(
     pl.col("tpm_unstranded").sum().alias("tpm")
 )
@@ -377,22 +303,15 @@ del expression_long
 
 record_step("4 TF expression", step_start)
 
-# %% [markdown]
-# ## 5. Analysis dataset
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% [markdown]
+# 5  Analysis dataset
+# -------------------
 #
-# One wide table, one row per sample:
-#
-# - identifiers: `TCGA_barcode` (the sample barcode, as in the reference
-#   network), case, and the file and aliquot chosen in each layer;
-# - `Subtype_mRNA`, the PAM50 subtype from the PanCancerAtlas. It is a left
-#   join: samples without a subtype stay in, with a missing value. The subtype
-#   is kept for the analyses later, not used as a filter. The subtype table
-#   uses aliquot barcodes; their first 16 characters are the sample barcode;
-# - the features, named like the reference: `<TF>_methylation` and `<TF>_expr`.
-#
-# Missing values are left as they are; step B decides how to handle them.
+# PanCancerAtlas uses aliquot barcodes. Their first 16 characters
+# identify the sample for the PAM50 join. Samples without a PAM50
+# label stay in the pooled cohort.
 
-# %%
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 step_start = time.perf_counter()
 
 subtypes = (
@@ -400,7 +319,7 @@ subtypes = (
     .with_columns(pl.col("pan.samplesID").str.slice(0, 16).alias("sample_submitter_id"))
     .select("sample_submitter_id", "Subtype_mRNA")
 )
-# One subtype per sample barcode is required for a clean left join.
+# The join must keep one row per sample.
 assert subtypes["sample_submitter_id"].is_unique().all()
 
 methylation_features = methylation_wide.select(
@@ -433,20 +352,17 @@ print(f"  TFs in both layers:   {len(set(methylation_tfs) & set(expression_tfs))
 
 record_step("5 Analysis dataset", step_start)
 
-# %% [markdown]
-# ### A look at the analysis dataset
-#
-# Subtype counts, and how much is missing in each layer. Methylation values
-# are missing where all of a TF's promoter probes failed in a sample.
-# Expression has no missing values: every STAR file lists every gene.
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% [markdown]
+# PAM50 counts and missing values
+# -------------------------------
 
-# %%
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 print("PAM50 subtype (Subtype_mRNA):")
 print(analysis_dataset["Subtype_mRNA"].value_counts().sort("count", descending=True))
 
 
 def describe_missingness(columns, layer):
-    """Print the share of missing values overall and per feature."""
+    """Report overall missingness and count features above each threshold."""
     missing_share = analysis_dataset.select(
         pl.col(columns).null_count() / analysis_dataset.height
     ).row(0)
@@ -460,19 +376,14 @@ def describe_missingness(columns, layer):
 describe_missingness(methylation_columns, "Methylation")
 describe_missingness(expression_columns, "Expression")
 
-# %% [markdown]
-# # B, processing
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% [markdown]
+# B  Processing
+# =============
 #
-# The cleaning and fitting code lives in `src/dragon_brca/model.py`, not in
-# this notebook, because the subtype notebook (C2) fits DRAGON again on
-# subsets of the samples and must clean them in exactly the same way. The
-# constants come from `src/processing/0–2` on `master`.
-#
-# If the analysis dataset is already on disk, part B can also be run on its
-# own: the next cell reads it back from the parquet file, so B does not depend
-# on variables of part A.
+# If data/python/interim/analysis_dataset.parquet exists, run Setup
+# and skip to this section.
 
-# %%
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 import numpy as np
 
 from dragon_brca import model
@@ -480,23 +391,16 @@ from dragon_brca import model
 analysis_dataset = pl.read_parquet(paths.interim_dir() / "analysis_dataset.parquet")
 print(f"Analysis dataset: {analysis_dataset.height} samples x {analysis_dataset.width} columns")
 
-# %% [markdown]
-# ## B1. Clean methylation
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% [markdown]
+# B1  Clean methylation
+# ---------------------
 #
-# 1. **Drop TFs with more than 20% missing values.** For these, too much would
-#    have to be invented by imputation.
-# 2. **Drop constant TFs** (all values equal): they have variance 0, which
-#    DRAGON cannot use. None are expected in the pooled data; the check
-#    matters for small subsets (C2).
-# 3. **Mean imputation**: a missing value becomes the mean of its TF. Simple,
-#    and it only touches a small share of the values.
-# 4. **Nonparanormal transform**: each TF's values are replaced by the normal
-#    scores of their ranks, `Φ⁻¹(rank / (n + 1))`. Mean beta values are bounded
-#    by 0 and 1 and often bimodal; DRAGON is a Gaussian model, so we make each
-#    variable look normal while keeping the order of the samples.
-# 5. **Standardize** each TF to mean 0 and standard deviation 1.
+# Drop columns with more than 20% missing values or zero variance.
+# Fill gaps with the column mean, then replace values with normal
+# quantiles at rank / (n + 1). Ties share their average rank.
+# Center and scale each column after the rank transform.
 
-# %%
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 step_start = time.perf_counter()
 
 all_methylation = model.columns_with_suffix(analysis_dataset, model.METHYLATION_SUFFIX)
@@ -518,20 +422,14 @@ print(f"Check: missing values {np.isnan(values).sum()}, "
 
 record_step("B1 Clean methylation", step_start)
 
-# %% [markdown]
-# ## B2. Clean expression
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% [markdown]
+# B2  Clean expression
+# --------------------
 #
-# 1. **Keep TFs with TPM > 1 in more than 20% of the samples.** A TF that is
-#    (almost) never expressed carries no information about regulation, only
-#    noise.
-# 2. **Drop constant TFs**, as for methylation.
-# 3. **`log(TPM + 1)`**: TPM values are heavily right-skewed; the log makes
-#    them closer to normal. The `+ 1` keeps zeros at zero.
-# 4. **Standardize.**
-#
-# Expression has no missing values (see A2), so nothing is imputed.
+# Require TPM > 1 in more than 20% of samples. Drop constant columns.
+# Take log(TPM + 1) before centering and scaling.
 
-# %%
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 step_start = time.perf_counter()
 
 all_expression = model.columns_with_suffix(analysis_dataset, model.EXPRESSION_SUFFIX)
@@ -548,48 +446,21 @@ print(f"  kept:                                       {len(expression_kept):>5,}
 
 record_step("B2 Clean expression", step_start)
 
-# %% [markdown]
-# ## B3. DRAGON fit
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% [markdown]
+# B3  Fit DRAGON
+# --------------
 #
-# `model.fit_dragon` follows the three steps of `2.runDragon.py`, with
-# methylation as the first layer in all of them:
+# netZooPy estimates one shrinkage penalty per layer, then computes
+# partial correlations from the shrunken covariance.
 #
-# 1. `estimate_penalty_parameters_dragon` (netZooPy): one shrinkage penalty λ
-#    per layer. The covariance matrix is shrunk towards its diagonal, by λ₁
-#    within the methylation block, λ₂ within the expression block and
-#    √((1−λ₁)(1−λ₂)) between them. The λs minimize an estimate of the risk
-#    (expected squared error).
-# 2. `get_partial_correlation_dragon` (netZooPy): invert the shrunken
-#    covariance matrix and turn the precision matrix into partial
-#    correlations.
-# 3. `model.estimate_p_values`: p-values from the null distribution of the
-#    shrunken partial correlations. Its degrees of freedom κ (one per block)
-#    come from netZooPy's `estimate_kappa_dragon`, which fits DRAGON on
-#    simulated data without associations. The adjusted p-values are
-#    **Benjamini–Hochberg FDR** values, computed separately within each block
-#    (methylation–methylation, expression–expression, methylation–expression).
+# Ten null simulations estimate the degrees of freedom (kappa).
+# The p-value calculation uses the incomplete beta function because
+# SciPy's hypergeometric function can return NaN at large kappa.
 #
-# Step 3 is our own code, not netZooPy's `estimate_p_values_dragon`: it uses
-# the same κ and the same null distribution, but evaluates the distribution
-# with the regularized incomplete beta function. netZooPy uses a
-# hypergeometric function there, and SciPy's version returns NaN once κ
-# exceeds about 20,000. That does not happen for the pooled network, but it
-# does for the smaller subtype networks (`subtype_networks.ipynb`). On the
-# pooled network both ways give the same edges.
-#
-# The κ estimate (ten DRAGON fits on simulated data) is the slow part.
-#
-# **Outputs** in `data/python/processed/pooled/`:
-#
-# - `dragon_input.parquet`: the cleaned data DRAGON saw (samples × features);
-# - `edges.parquet`: one row per feature pair (all pairs, not only the
-#   significant ones), with `partial_correlation`, `p_value` and `p_adjusted`.
-#   `layers` says which block the pair belongs to; in a cross pair,
-#   `feature_1` is the methylation feature;
-# - `run_metadata.json`: n, p1, p2, λ, κ, timings, netZooPy version, and how
-#   the p-values were computed.
+# Apply Benjamini-Hochberg separately to the methylation, expression
+# and cross-layer pairs.
 
-# %%
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 step_start = time.perf_counter()
 
 fit = model.fit_dragon(methylation_clean, expression_clean)
@@ -600,7 +471,7 @@ print("κ (methylation, expression, cross): " + ", ".join(f"{k:,.0f}" for k in f
 for call, seconds in fit.seconds.items():
     print(f"{call:<36} {seconds:7.1f} s")
 
-# %%
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 from importlib.metadata import version
 import json
 
@@ -609,6 +480,9 @@ pooled_dir.mkdir(exist_ok=True)
 
 dragon_input = methylation_clean.join(expression_clean, on=model.SAMPLE_ID, how="inner")
 dragon_input.write_parquet(pooled_dir / "dragon_input.parquet", compression="zstd")
+
+# Keep all pairs in the parquet file. For cross-layer pairs, feature_1
+# is the methylation feature.
 fit.edges().write_parquet(pooled_dir / "edges.parquet", compression="zstd")
 
 run_metadata = {
@@ -635,42 +509,20 @@ for path in sorted(pooled_dir.iterdir()):
 
 record_step("B3 DRAGON fit", step_start)
 
-# %% [markdown]
-# ## B4. Comparison with the reference network
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% [markdown]
+# B4  Compare with Pooled5
+# -----------------------
 #
-# The reference is `data/processed/Pooled5`, the network of the R pipeline on
-# `master` (netZooPy 0.8.1). Its files are TSV matrices with the feature
-# names as row and column labels. We report how our network differs; there
-# are no tolerances, and nothing here tries to make the differences small.
-# Differences are expected: the cohort, the probe mapping and the aliquot
-# choice are done differently, so the inputs already differ.
-#
-# One naming detail: the R pipeline passed the feature names through R's
-# `make.names`, which replaces `-` by `.` (`NKX2-1_expr` became `NKX2.1_expr`).
-# These names are translated back before matching, so that the same TF is
-# not counted as two different features.
-#
-# What is compared:
-#
-# 1. samples and features: shared, only ours, only in the reference;
-# 2. λ for both layers;
-# 3. partial correlations on the shared features: how well they agree
-#    (Pearson correlation) and the largest differences;
-# 4. edges: pairs with adjusted p < 0.005 (all pairs, the paper's network) and
-#    adjusted p < 0.05 (cross-layer pairs only, the paper's cross-layer
-#    analysis): shared, only ours, only in the reference.
+# Pooled5 is the pooled fit from the R pipeline on master.
 
-# %%
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 step_start = time.perf_counter()
 
 reference_dir = paths.REPO_ROOT / "data" / "processed" / "Pooled5"
 
 
 def read_reference_matrix(name):
-    """A reference matrix as (feature names, NumPy array).
-
-    pandas wrote the row labels as an unnamed first column.
-    """
+    """Return the feature names and values from a reference TSV matrix."""
     table = pl.read_csv(reference_dir / name, separator="\t")
     names = table[:, 0].to_list()
     assert names == table.columns[1:], "row and column labels differ"
@@ -685,10 +537,8 @@ reference_adjusted_names, reference_adjusted = read_reference_matrix("dragon_adj
 assert reference_adjusted_names == reference_features
 reference_metadata = json.loads((reference_dir / "run_metadata.json").read_text())
 
-# R's `make.names` replaced "-" in the reference's column names by ".", so
-# NKX2-1 is called NKX2.1 there. Some real gene names contain a dot
-# (AC023509.3), so not every dot is a former "-". A reference name is
-# translated only if it is not one of our names and its "-" version is.
+# R's make.names changed NKX2-1 to NKX2.1. Match the original
+# reference label first so genes such as AC023509.3 keep their dots.
 our_feature_set = set(fit.features)
 renamed = {}
 for name in reference_features:
@@ -701,7 +551,7 @@ print(f"Reference names translated back from '.' to '-': {len(renamed)}, "
 
 
 def compare_sets(label, ours, reference, examples=8):
-    """Print the sizes of the shared and one-sided parts of two sets."""
+    """Print the overlap and items unique to each set."""
     ours, reference = set(ours), set(reference)
     only_ours = sorted(ours - reference)
     only_reference = sorted(reference - ours)
@@ -721,26 +571,25 @@ compare_sets("Methylation features", fit.methylation_features,
 compare_sets("Expression features", fit.expression_features,
              [f for f in reference_features if f.endswith(model.EXPRESSION_SUFFIX)])
 
-# %% [markdown]
-# ### λ per layer
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% [markdown]
+# Shrinkage penalties by layer
+# ----------------------------
 
-# %%
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 for layer, ours, reference in zip(
     ["methylation", "expression"], fit.lambdas, reference_metadata["lambdas"]
 ):
     print(f"λ {layer:<12} ours {ours:.6f}   reference {reference:.6f}   "
           f"difference {ours - reference:+.6f}")
 
-# %% [markdown]
-# ### Partial correlations on the shared features
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% [markdown]
+# Partial correlations on shared features
+# ---------------------------------------
 #
-# Both matrices are cut down to the features in both networks, in the same
-# order, and the pairs of the upper triangle are compared. A partial
-# correlation depends on all other variables in the model, so even with
-# identical data for the shared features the values would differ somewhat,
-# because the two models do not contain the same features.
+# Compare pairs of shared features. Each fit conditions on its own
+# full feature set.
 
-# %%
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 shared_features = [f for f in fit.features if f in set(reference_features)]
 our_index = {name: i for i, name in enumerate(fit.features)}
 reference_index = {name: i for i, name in enumerate(reference_features)}
@@ -785,18 +634,18 @@ print("\nLargest differences:")
 with pl.Config(tbl_rows=15, fmt_str_lengths=30):
     print(shared_pairs.sort(pl.col("difference").abs(), descending=True).head(15))
 
-# %% [markdown]
-# ### Edges
+
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% [markdown]
+# Significant edges
+# -----------------
 #
-# An edge is a pair with an adjusted p-value below the threshold. Pairs are
-# compared by name. An edge "only ours" can have two causes: the reference
-# has both features but not the edge, or one of its features is missing in
-# the reference altogether. The second count is shown separately.
+# The paper uses FDR < 0.005 for all pairs and FDR < 0.05 for
+# cross-layer pairs. For edges unique to one fit, count how many
+# include a feature absent from the other fit.
 
-
-# %%
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 def edge_set(names, p_adjusted, threshold, cross_only):
-    """The pairs (name_1, name_2), name_1 < name_2, with p_adjusted < threshold."""
+    """Return significant edges as pairs of alphabetically sorted names."""
     rows, columns = np.nonzero(np.triu(p_adjusted < threshold, k=1))
     edges = set()
     for i, j in zip(rows, columns):
@@ -835,13 +684,13 @@ compare_edges("Edges at FDR < 0.05, cross-layer pairs", 0.05, cross_only=True)
 
 record_step("B4 Comparison", step_start)
 
-# %% [markdown]
-# ## Time per step and peak memory
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% [markdown]
+# Runtime and peak memory
+# -----------------------
 #
-# `ru_maxrss` is the largest resident set size the kernel process has had so
-# far, in KiB on Linux.
+# Linux reports ru_maxrss in KiB.
 
-# %%
+# %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 import resource
 
 for name, seconds in step_seconds.items():
