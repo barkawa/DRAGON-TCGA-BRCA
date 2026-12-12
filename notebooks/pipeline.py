@@ -16,16 +16,16 @@
 # DRAGON on TCGA-BRCA
 # ===================
 #
-# `python -m dragon_brca.download all` writes the inputs to
-# data/python/parquet/. This notebook fits one pooled network of
-# transcription factor (TF) expression and promoter methylation.
+# Fit a pooled network of transcription factor (TF) expression and
+# promoter methylation. Run `python -m dragon_brca.download all` to
+# populate `data/python/parquet/` with the inputs.
 
 # %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% [markdown]
 # Setup
 # -----
 #
-# NumPy and Polars read the thread limits when they load. Run this
-# cell before importing either in the kernel.
+# Run this section before loading NumPy or Polars. The setup sets
+# thread limits, locates both assay files, and starts the runtime log.
 
 # %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 from dragon_brca.resources import set_thread_limits
@@ -46,7 +46,7 @@ step_seconds = {}
 
 
 def record_step(name, start):
-    """Record and print seconds since a perf_counter() reading."""
+    """Record and print elapsed time since the step started."""
     seconds = time.perf_counter() - start
     step_seconds[name] = seconds
     print(f"[{name}] {seconds:.1f} s")
@@ -59,9 +59,9 @@ expression_path = paths.parquet_path("expression")
 # 1  Cohort
 # ---------
 #
-# The cohort consists of primary tumors from female patients with both
-# assays. Match by sample barcode. For each assay, pick the file with
-# the smallest file_id when a sample has multiple files.
+# Select primary tumor samples from female patients with both assays.
+# Match on the sample barcode so both layers describe the same sample.
+# If an assay has multiple files for a sample, keep the lowest `file_id`.
 
 # %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 step_start = time.perf_counter()
@@ -151,10 +151,10 @@ record_step("1 Cohort", step_start)
 # 2  Map probes to promoters
 # --------------------------
 #
-# In the Zhou lab HM450 annotation (hg38, GENCODE v36), a negative
-# distToTSS puts the probe upstream on either strand. Use the window
-# from 2.mapProbes.R (-1500 < distToTSS < 0). Pick the closest start
-# site in that window, breaking ties by gene name.
+# Assign each Zhou lab HM450 probe (hg38, GENCODE v36) to its nearest
+# transcription start site within the promoter window from
+# `2.mapProbes.R` (`-1500 < distToTSS < 0`). Negative distances mark
+# upstream positions on either strand. Break ties by gene name.
 
 # %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 step_start = time.perf_counter()
@@ -208,9 +208,9 @@ record_step("2 Probe -> promoter gene", step_start)
 # 3  Mean promoter methylation
 # ----------------------------
 #
-# For each TF in Lambert et al. (2018), average its promoter probe
-# beta values within each sample. Skip missing probes. If every
-# probe is missing, the mean is missing too.
+# Average the promoter probe beta values for each Lambert et al. (2018)
+# TF within each sample. The resulting feature uses the observed probes.
+# If all probes for that TF are missing in a sample, its mean is missing.
 
 # %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 step_start = time.perf_counter()
@@ -255,9 +255,8 @@ methylation_wide = methylation_per_tf.pivot(
 methylation_tfs = sorted(c for c in methylation_wide.columns if c != "methylation_file_id")
 
 print(f"Methylation features: {len(methylation_tfs):,} TFs for {methylation_wide.height} samples")
-print("Probes per TF promoter (median, max):",
-      tf_probe_to_gene.group_by("gene").len()["len"].median(),
-      tf_probe_to_gene.group_by("gene").len()["len"].max())
+probes_per_tf = tf_probe_to_gene.group_by("gene").len()["len"]
+print("Probes per TF promoter (median, max):", probes_per_tf.median(), probes_per_tf.max())
 del methylation_long
 
 record_step("3 Mean methylation per TF", step_start)
@@ -266,8 +265,8 @@ record_step("3 Mean methylation per TF", step_start)
 # 4  TF expression
 # ----------------
 #
-# STAR reports unstranded TPM by Ensembl ID. Sum TPMs within a sample
-# when several IDs share a TF gene name.
+# Build one expression feature per TF and sample from STAR's unstranded
+# TPM. Sum TPMs within a sample when several Ensembl IDs share a TF gene name.
 
 # %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 step_start = time.perf_counter()
@@ -307,9 +306,10 @@ record_step("4 TF expression", step_start)
 # 5  Analysis dataset
 # -------------------
 #
-# PanCancerAtlas uses aliquot barcodes. Their first 16 characters
-# identify the sample for the PAM50 join. Samples without a PAM50
-# label stay in the pooled cohort.
+# Combine the methylation features, expression features, and PAM50
+# labels into one row per sample. The first 16 characters of each
+# PanCancerAtlas aliquot barcode identify the sample for the subtype join.
+# Samples without a PAM50 label stay in the pooled cohort.
 
 # %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 step_start = time.perf_counter()
@@ -355,6 +355,9 @@ record_step("5 Analysis dataset", step_start)
 # %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% [markdown]
 # PAM50 counts and missing values
 # -------------------------------
+#
+# Check how many samples carry each PAM50 label and how often the
+# analysis features are missing before cleaning.
 
 # %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 print("PAM50 subtype (Subtype_mRNA):")
@@ -380,8 +383,9 @@ describe_missingness(expression_columns, "Expression")
 # B  Processing
 # =============
 #
-# If data/python/interim/analysis_dataset.parquet exists, run Setup
-# and skip to this section.
+# Load the analysis dataset for the pooled fit. If
+# `data/python/interim/analysis_dataset.parquet` already exists, you can
+# start here after running Setup.
 
 # %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 import numpy as np
@@ -396,9 +400,9 @@ print(f"Analysis dataset: {analysis_dataset.height} samples x {analysis_dataset.
 # ---------------------
 #
 # Drop columns with more than 20% missing values or zero variance.
-# Fill gaps with the column mean, then replace values with normal
-# quantiles at rank / (n + 1). Ties share their average rank.
-# Center and scale each column after the rank transform.
+# Impute column means, then map methylation ranks to normal quantiles
+# at `rank / (n + 1)` to reduce the effect of the original distribution.
+# Ties receive their average rank. Center and scale the transformed columns.
 
 # %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 step_start = time.perf_counter()
@@ -426,8 +430,9 @@ record_step("B1 Clean methylation", step_start)
 # B2  Clean expression
 # --------------------
 #
-# Require TPM > 1 in more than 20% of samples. Drop constant columns.
-# Take log(TPM + 1) before centering and scaling.
+# Keep features with TPM > 1 in more than 20% of samples and drop
+# constant columns. Take `log(TPM + 1)` to compress the range before
+# centering and scaling.
 
 # %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 step_start = time.perf_counter()
@@ -450,15 +455,16 @@ record_step("B2 Clean expression", step_start)
 # B3  Fit DRAGON
 # --------------
 #
-# netZooPy estimates one shrinkage penalty per layer, then computes
-# partial correlations from the shrunken covariance.
+# netZooPy estimates one shrinkage penalty per layer and computes
+# partial correlations from the shrunken covariance matrix.
 #
 # Ten null simulations estimate the degrees of freedom (kappa).
 # The p-value calculation uses the incomplete beta function because
 # SciPy's hypergeometric function can return NaN at large kappa.
 #
-# Apply Benjamini-Hochberg separately to the methylation, expression
-# and cross-layer pairs.
+# Apply Benjamini–Hochberg separately within the methylation,
+# expression, and cross-layer blocks. Save the cleaned inputs, fitted
+# feature pairs, and run metadata for the analysis notebooks.
 
 # %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 step_start = time.perf_counter()
@@ -513,7 +519,8 @@ record_step("B3 DRAGON fit", step_start)
 # B4  Compare with Pooled5
 # -----------------------
 #
-# Pooled5 is the pooled fit from the R pipeline on master.
+# Use Pooled5, the pooled fit from the R pipeline on `master`, to compare
+# the samples, features, shrinkage penalties, and fitted edges.
 
 # %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 step_start = time.perf_counter()
@@ -537,8 +544,8 @@ reference_adjusted_names, reference_adjusted = read_reference_matrix("dragon_adj
 assert reference_adjusted_names == reference_features
 reference_metadata = json.loads((reference_dir / "run_metadata.json").read_text())
 
-# R's make.names changed NKX2-1 to NKX2.1. Match the original
-# reference label first so genes such as AC023509.3 keep their dots.
+# R's make.names changed NKX2-1 to NKX2.1. Prefer exact matches so genes
+# such as AC023509.3 keep their dots.
 our_feature_set = set(fit.features)
 renamed = {}
 for name in reference_features:
@@ -552,7 +559,8 @@ print(f"Reference names translated back from '.' to '-': {len(renamed)}, "
 
 def compare_sets(label, ours, reference, examples=8):
     """Print the overlap and items unique to each set."""
-    ours, reference = set(ours), set(reference)
+    ours = set(ours)
+    reference = set(reference)
     only_ours = sorted(ours - reference)
     only_reference = sorted(reference - ours)
     print(f"{label}: ours {len(ours):,}, reference {len(reference):,} -> "
@@ -566,14 +574,23 @@ def compare_sets(label, ours, reference, examples=8):
 
 print(f"netZooPy: ours {version('netzoopy')}, reference {reference_metadata['netzoopy_version']}\n")
 compare_sets("Samples", fit.samples, reference_samples)
-compare_sets("Methylation features", fit.methylation_features,
-             [f for f in reference_features if f.endswith(model.METHYLATION_SUFFIX)])
-compare_sets("Expression features", fit.expression_features,
-             [f for f in reference_features if f.endswith(model.EXPRESSION_SUFFIX)])
+compare_sets(
+    "Methylation features",
+    fit.methylation_features,
+    [name for name in reference_features if name.endswith(model.METHYLATION_SUFFIX)],
+)
+compare_sets(
+    "Expression features",
+    fit.expression_features,
+    [name for name in reference_features if name.endswith(model.EXPRESSION_SUFFIX)],
+)
 
 # %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%% [markdown]
 # Shrinkage penalties by layer
 # ----------------------------
+#
+# Compare how strongly each fit shrinks its methylation and expression
+# covariance estimates.
 
 # %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 for layer, ours, reference in zip(
@@ -586,13 +603,15 @@ for layer, ours, reference in zip(
 # Partial correlations on shared features
 # ---------------------------------------
 #
-# Compare pairs of shared features. Each fit conditions on its own
+# Align the matrices by feature name before comparing partial
+# correlations. The reported values still condition on each fit's
 # full feature set.
 
 # %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
-shared_features = [f for f in fit.features if f in set(reference_features)]
-our_index = {name: i for i, name in enumerate(fit.features)}
+our_features = fit.features
 reference_index = {name: i for i, name in enumerate(reference_features)}
+shared_features = [name for name in our_features if name in reference_index]
+our_index = {name: i for i, name in enumerate(our_features)}
 our_positions = [our_index[name] for name in shared_features]
 reference_positions = [reference_index[name] for name in shared_features]
 
@@ -600,10 +619,11 @@ our_shared_r = fit.partial_correlation[np.ix_(our_positions, our_positions)]
 reference_shared_r = reference_r[np.ix_(reference_positions, reference_positions)]
 
 rows, columns = np.triu_indices(len(shared_features), k=1)
+shared_feature_names = np.array(shared_features)
 shared_pairs = pl.DataFrame(
     {
-        "feature_1": np.array(shared_features)[rows],
-        "feature_2": np.array(shared_features)[columns],
+        "feature_1": shared_feature_names[rows],
+        "feature_2": shared_feature_names[columns],
         "r_ours": our_shared_r[rows, columns],
         "r_reference": reference_shared_r[rows, columns],
     }
@@ -688,7 +708,8 @@ record_step("B4 Comparison", step_start)
 # Runtime and peak memory
 # -----------------------
 #
-# Linux reports ru_maxrss in KiB.
+# Report elapsed time by step and the kernel's peak resident memory.
+# Linux reports `ru_maxrss` in KiB.
 
 # %% | %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 import resource

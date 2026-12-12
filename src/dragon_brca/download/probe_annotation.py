@@ -1,28 +1,24 @@
-"""Annotation of the 450K probes: genome position (hg38) and nearby genes (GENCODE v36).
+"""450K probe positions (hg38) and nearby genes (GENCODE v36).
 
-Source: the InfiniumAnnotation manifests by Wanding Zhou
-(https://zwdzwd.github.io/InfiniumAnnotation), the same file the R pipeline
-uses in ``2.mapProbes.R``. Result: ``data/python/parquet/probe_annotation.parquet``,
-one row per probe (485,577 rows).
+The InfiniumAnnotation manifest is the same gzipped TSV that
+``2.mapProbes.R`` uses. It produces one row per probe (485,577 rows) in
+``data/python/parquet/probe_annotation.parquet``.
+https://zwdzwd.github.io/InfiniumAnnotation
 
-The file is a gzipped TSV with a header. Columns that list several
-transcripts hold ``;``-separated values, in the same order across columns::
+The TSV uses semicolons to separate values for multiple transcripts::
 
     probeID     geneNames                       transcriptTypes         ...  distToTSS
     cg14008030  MIR6859-1;WASH7P                miRNA;unprocessed_...   ...  -1390;10744
 
-so the i-th entry of ``geneNames``, ``transcriptTypes``, ``transcriptIDs``
-and ``distToTSS`` describe the same transcript. ``genesUniq`` is the list of
-distinct gene names and is not aligned with the others. We turn these five
-columns into list columns, so the probe-to-promoter mapping in the notebook
-can work on them directly (for example by exploding the aligned lists into one
-row per probe and transcript).
+Entries at the same position in ``geneNames``, ``transcriptTypes``,
+``transcriptIDs``, and ``distToTSS`` describe the same transcript. The notebook
+can explode these aligned lists to get one row per probe and transcript.
+``genesUniq`` holds the distinct gene names as a separate list.
 
-``distToTSS`` is the distance from the CpG to the transcript's TSS in base
-pairs, signed by the transcript's strand: negative means upstream. It becomes
-``list<int32>``. Probes without a nearby gene, and the 30 probes that do not map
-to hg38, have ``NA`` there, which becomes null.
-"""
+``distToTSS`` stores base-pair distances from the CpG to each transcription
+start site as ``list<int32>``. Negative values mark upstream positions on
+either strand. Probes without a nearby gene and the 30 probes that fail to
+map to hg38 have ``NA`` distances, which become nulls."""
 
 import gzip
 
@@ -55,7 +51,7 @@ LIST_COLUMNS = {
 # Types of the plain columns. Positions fit into int32 (the longest
 # chromosome has about 249 million base pairs).
 PLAIN_COLUMNS = {
-    "CpG_chrm": pa.string(),  # chr1, ..., chrX, chrY, chrM; null if unmapped
+    "CpG_chrm": pa.string(),  # chr1, ..., chrX, chrY, chrM, or null if unmapped
     "CpG_beg": pa.int32(),  # 0-based start of the CpG
     "CpG_end": pa.int32(),
     "probe_strand": pa.string(),  # +, -, or * if unmapped
@@ -67,8 +63,7 @@ PLAIN_COLUMNS = {
 
 def parse(content: bytes) -> pa.Table:
     """Parse the uncompressed TSV into a table with list columns."""
-    # Every column is read as text first; the list columns are split below and
-    # get their element type then.
+    # Read list columns as strings, then split and cast them below.
     column_types = {**PLAIN_COLUMNS, **{name: pa.string() for name in LIST_COLUMNS}}
     table = csv.read_csv(
         pa.py_buffer(content),
@@ -79,11 +74,11 @@ def parse(content: bytes) -> pa.Table:
             strings_can_be_null=True,
         ),
     )
+
     for name, element_type in LIST_COLUMNS.items():
-        # "a;b;c" -> ["a", "b", "c"]; a null stays null.
-        split = pc.split_pattern(table[name], pattern=";")
-        split = split.cast(pa.list_(element_type))
-        table = table.set_column(table.schema.get_field_index(name), name, split)
+        values = pc.split_pattern(table[name], pattern=";").cast(pa.list_(element_type))
+        column_index = table.schema.get_field_index(name)
+        table = table.set_column(column_index, name, values)
     return table
 
 
@@ -98,7 +93,7 @@ def download() -> None:
     try:
         download_file(URL, dest)
         source_url = URL
-    except httpx.HTTPError as error:  # the lab server is down or unreachable
+    except httpx.HTTPError as error:
         print(f"{DATASET}: {URL} failed ({error}), trying {FALLBACK_URL}")
         download_file(FALLBACK_URL, dest)
         source_url = FALLBACK_URL

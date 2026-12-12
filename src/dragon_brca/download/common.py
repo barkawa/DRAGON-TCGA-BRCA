@@ -1,10 +1,8 @@
-"""Helpers shared by the small datasets (clinical, probe annotation, TF names, subtypes).
+"""Shared Parquet writing and cleanup for the small datasets.
 
-Each small dataset is a single file (or a single query) of at most a few
-megabytes. It is downloaded to ``data/python/downloads/<dataset>/``, parsed
-into one PyArrow table and written to ``data/python/parquet/<dataset>.parquet``.
-The download is deleted afterwards, as for the GDC datasets.
-"""
+Clinical data comes from a single query. The other small datasets cache
+one file each under ``data/python/downloads/<dataset>/`` and remove it after
+writing ``data/python/parquet/<dataset>.parquet``."""
 
 import datetime
 import os
@@ -26,11 +24,9 @@ def today() -> str:
 def write_table(table: pa.Table, dataset: str, metadata: dict[str, str]) -> Path:
     """Write ``table`` to ``data/python/parquet/<dataset>.parquet``.
 
-    ``metadata`` is stored as parquet key-value metadata (for example the
-    source URL and the download date), so the file records where it came
-    from. It replaces any metadata the table already has. The table is
-    written to a ``.part`` file first and renamed when complete, so a
-    parquet file with the final name is always complete.
+    Replace the table's schema metadata with ``metadata``, which records
+    details such as the source URL and download date. Write to a ``.part``
+    file and rename it after the write completes.
     """
     parquet_file = paths.parquet_path(dataset)
     part = part_path(parquet_file)

@@ -1,25 +1,20 @@
-"""Paths of all Python outputs, resolved from the repository root.
+"""Paths for Python data artifacts, relative to the repository root.
 
-Everything the port writes goes under ``data/python/``, so the R outputs
-elsewhere in ``data/`` are never touched:
+Under ``data/python/``, ``downloads/<dataset>/`` caches downloads for resumed
+runs and ``parquet/<dataset>.parquet`` holds the converted dataset.
+``interim/`` holds the analysis dataset, and ``processed/`` holds the fitted
+networks and their metadata.
 
-    data/python/downloads/<dataset>/   temporary archives (a resume cache)
-    data/python/parquet/<dataset>.parquet   one file per downloaded dataset
-    data/python/interim/               notebook outputs (analysis dataset, ...)
-    data/python/processed/             notebook outputs (DRAGON networks, ...)
-
-The functions create the directory they return, so callers can write to it
-right away.
+Each accessor creates the directory or the parent of the file it returns.
 """
 
 from pathlib import Path
 
-# This file is src/dragon_brca/paths.py, so the repository root is two levels
-# above its directory. uv installs the package in editable mode, so __file__
-# points into the source tree, not into .venv.
+# The editable install keeps __file__ in src/dragon_brca/, two directories
+# below the repository root.
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# `data` is a local directory or a symlink (not versioned).
+# The untracked data directory may be a symlink.
 PYTHON_DATA_DIR = REPO_ROOT / "data" / "python"
 
 
@@ -34,12 +29,12 @@ def downloads_dir(dataset: str) -> Path:
 
 
 def parquet_dir() -> Path:
-    """Directory of the downloaded datasets, one parquet file each."""
+    """Directory with one Parquet file per downloaded dataset."""
     return _ensure_dir(PYTHON_DATA_DIR / "parquet")
 
 
 def parquet_path(dataset: str) -> Path:
-    """Path of the final parquet file of one dataset."""
+    """Path to a dataset's Parquet file."""
     return parquet_dir() / f"{dataset}.parquet"
 
 

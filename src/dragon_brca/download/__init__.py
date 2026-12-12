@@ -1,14 +1,15 @@
-"""Downloaders: one module per external dataset, each ending in one parquet file.
+"""Download external datasets as Parquet files.
 
-GDC assay files (large, downloaded in parallel batches, see ``dragon_brca.gdc``):
-    methylation       450K SeSAMe beta values, long format
-    expression        STAR gene counts, TPM and FPKM, long format
+The assay downloaders fetch GDC files in batches. ``methylation`` stores
+450K SeSAMe beta values, and ``expression`` stores STAR counts, TPM, and
+FPKM. Both tables use long format.
 
-Small datasets (one file or one query each, see ``common``):
-    clinical          demographic data per case (GDC /cases)
-    probe_annotation  450K probe positions and nearby genes (hg38, GENCODE v36)
-    tf_names          Lambert et al. (2018) list of human transcription factors
-    subtypes          PanCancer Atlas subtypes (PAM50) from TCGAbiolinks
+The smaller datasets each come from one download or query.
 
-Run them with ``python -m dragon_brca.download <dataset>`` (see ``__main__``).
-"""
+- ``clinical`` holds GDC demographics per case.
+- ``probe_annotation`` maps 450K probes to hg38 positions and nearby genes
+  from GENCODE v36.
+- ``tf_names`` lists human transcription factors from Lambert et al. (2018).
+- ``subtypes`` holds PanCancer Atlas subtype labels from TCGAbiolinks.
+
+Run a downloader with ``python -m dragon_brca.download <dataset>``."""

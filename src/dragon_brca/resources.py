@@ -1,16 +1,15 @@
 """Thread limits for numerical libraries, one thread per physical core.
 
-Hyper-threads share a core's floating-point units, so BLAS-heavy code gains
-little from them and can even slow down. We therefore count physical cores,
-not logical CPUs.
+Hyper-threads share a core's floating-point units. Running more than one
+thread per core can slow down BLAS-heavy code.
 
-The BLAS/OpenMP libraries read their thread counts from environment variables
-once, when they are loaded. ``set_thread_limits()`` must therefore run before
-NumPy, SciPy, Polars or PyArrow are imported anywhere in the process:
+Numerical libraries read their thread settings when they load. Call
+``set_thread_limits()`` before importing NumPy, SciPy, Polars, or PyArrow
+anywhere in the process::
 
     from dragon_brca.resources import set_thread_limits
     set_thread_limits()
-    import numpy as np   # now limited
+    import numpy as np
 """
 
 import os
@@ -29,10 +28,9 @@ THREAD_VARIABLES = [
 def physical_core_count() -> int:
     """Number of physical cores, counted with ``lscpu --parse=Core,Socket``.
 
-    lscpu prints one line per logical CPU with its core and socket number.
-    Two hyper-threads of one core print the same pair, so the number of
-    distinct (core, socket) pairs is the number of physical cores.
-    Comment lines start with '#'.
+    Each logical CPU has a line with its core and socket numbers.
+    Hyper-threads on the same core share that pair. Lines beginning with
+    ``#`` are comments.
     """
     output = subprocess.run(
         ["lscpu", "--parse=Core,Socket"],
@@ -40,22 +38,21 @@ def physical_core_count() -> int:
         text=True,
         check=True,
     ).stdout
-    pairs = {line for line in output.splitlines() if not line.startswith("#")}
-    return len(pairs)
+    core_socket_pairs = {line for line in output.splitlines() if not line.startswith("#")}
+    return len(core_socket_pairs)
 
 
 def set_thread_limits() -> int:
     """Limit all numerical libraries to one thread per physical core.
 
-    Sets the environment variables in ``THREAD_VARIABLES`` and PyArrow's CPU
-    thread pool. Returns the thread count.
+    Set the environment variables in ``THREAD_VARIABLES`` and size PyArrow's
+    CPU thread pool. Return the thread count.
     """
     threads = physical_core_count()
     for variable in THREAD_VARIABLES:
         os.environ[variable] = str(threads)
 
-    # Imported only here: importing pyarrow also loads NumPy, and that must
-    # happen after the environment variables above are set.
+    # PyArrow also loads NumPy, so import it after setting the environment.
     import pyarrow
 
     pyarrow.set_cpu_count(threads)

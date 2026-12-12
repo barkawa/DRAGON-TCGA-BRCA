@@ -1,9 +1,9 @@
 """TCGA-BRCA gene expression (STAR - Counts, GENCODE v36) from the GDC.
 
-Result: ``data/python/parquet/expression.parquet``, in long format with one
-row per (file, gene): the file's metadata columns (see
-``gdc.FILE_METADATA_SCHEMA``), then the columns of the STAR file. With 1231
-files of 60,664 rows each that is about 75 million rows.
+The output, ``data/python/parquet/expression.parquet``, holds about 75
+million rows from 1,231 files of 60,664 rows each. Each row has the file
+metadata (``gdc.FILE_METADATA_SCHEMA``) followed by the STAR fields for one
+gene or summary counter.
 
 Each GDC file (``*.rna_seq.augmented_star_gene_counts.tsv``) is a
 tab-separated text file that starts with a comment line, then a header::
@@ -17,14 +17,13 @@ tab-separated text file that starts with a comment line, then a header::
     ENSG00000000003.15	TSPAN6	protein_coding	4370	2153	2217	56.2216	13.5542	13.0317
     ...
 
-The four ``N_*`` rows are STAR's counters of reads that were not assigned to
-a gene. They have no gene name, type, TPM or FPKM (empty fields, which become
-nulls). We keep them: later steps can use them for quality control, and they
-are easy to drop with ``gene_id.str.starts_with("N_")``.
+The four ``N_*`` rows summarize reads that STAR could not assign to a gene.
+Their empty gene name, type, TPM, and FPKM fields become nulls. The output
+keeps these rows for quality control. Use ``gene_id.str.starts_with("N_")``
+to identify them.
 
-The three count columns are the read counts for the three possible library
-strandedness settings; TPM and the FPKM variants are computed from the
-unstranded counts.
+The three count columns correspond to the three library strandedness
+settings. STAR computes TPM and both FPKM variants from unstranded counts.
 """
 
 import pyarrow as pa
@@ -45,8 +44,7 @@ FILTERS = {
     ],
 }
 
-# The columns of a STAR file, with their types. Counts are whole numbers below
-# 2^31, so int32 is enough. TPM and FPKM are measured values: float64.
+# STAR read counts fit in int32. Store TPM and FPKM as float64.
 STAR_COLUMNS = pa.schema(
     [
         ("gene_id", gdc.DICT_STRING),  # Ensembl ID with version, e.g. ENSG00000000003.15
@@ -78,7 +76,7 @@ def parse_file(file: dict, content: bytes) -> pa.Table:
     """Parse one STAR gene counts file into the columns of ``SCHEMA``."""
     table = csv.read_csv(
         pa.py_buffer(content),
-        # Skip the "# gene-model: ..." line; the next line is the header.
+        # The header follows the leading gene-model comment.
         read_options=csv.ReadOptions(skip_rows=count_comment_lines(content)),
         parse_options=csv.ParseOptions(delimiter="\t"),
         convert_options=csv.ConvertOptions(

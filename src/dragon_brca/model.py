@@ -1,21 +1,18 @@
-"""Cleaning of both omics layers and the DRAGON fit.
+"""Clean both assay layers and fit pooled or subtype DRAGON networks.
 
-Used by ``notebooks/pipeline.ipynb`` (step B, the pooled network) and by the
-subtype notebook (step C2), so both build their networks in the same way.
-
-The input is the analysis dataset from step A2, or a subset of its rows: a
-Polars DataFrame with a ``TCGA_barcode`` column, ``<TF>_methylation`` columns
-(mean promoter beta values) and ``<TF>_expr`` columns (TPM).
+Pass the analysis dataset or a subset of its rows to the cleaning functions.
+The Polars DataFrame has a ``TCGA_barcode`` column, ``<TF>_methylation``
+columns (mean promoter beta values), and ``<TF>_expr`` columns (TPM).
 
 Typical use::
 
-    meth = clean_methylation(data)                 # select features, clean
+    meth = clean_methylation(data)
     expr = clean_expression(data)
     fit = fit_dragon(meth, expr)
-    edges = fit.edges()                            # one row per feature pair
+    pairs = fit.edges()
 
-To clean a subset of samples with a feature set chosen elsewhere (for example
-the pooled one, so that subtype networks share their nodes)::
+Reuse the pooled feature set when cleaning subtype samples so the networks
+can be compared on shared features::
 
     meth = clean_methylation(subtype_data, features=pooled_meth_features)
 
@@ -36,9 +33,9 @@ SAMPLE_ID = "TCGA_barcode"
 METHYLATION_SUFFIX = "_methylation"
 EXPRESSION_SUFFIX = "_expr"
 
-# Methylation: drop a TF if more than this share of its values is missing.
+# Drop methylation features with a missing share above this threshold.
 MAX_MISSING_SHARE = 0.2
-# Expression: keep a TF if its TPM is above MIN_TPM in more than
+# Keep expression features with TPM above MIN_TPM in more than
 # MIN_EXPRESSED_SHARE of the samples.
 MIN_TPM = 1.0
 MIN_EXPRESSED_SHARE = 0.2
@@ -65,11 +62,9 @@ def standardize(values: np.ndarray) -> np.ndarray:
 def nonparanormal(values: np.ndarray) -> np.ndarray:
     """Replace each column by the normal scores of its ranks.
 
-    The ranks 1..n are mapped to the quantiles of a standard normal
-    distribution, `Phi^-1(rank / (n + 1))`. Afterwards every column looks
-    normally distributed, whatever its original shape (beta values are bounded
-    by 0 and 1 and often bimodal). The order of the values, which is all a rank
-    correlation sees, is kept. Ties get their average rank.
+    Map the ranks 1 through n to standard normal quantiles with
+    `Phi^-1(rank / (n + 1))`. The transform preserves the ordering of values,
+    and ties receive their average rank.
     """
     n = values.shape[0]
     ranks = stats.rankdata(values, axis=0)  # "average" ties
@@ -77,20 +72,19 @@ def nonparanormal(values: np.ndarray) -> np.ndarray:
 
 
 def constant_columns(values: np.ndarray, names: list[str]) -> list[str]:
-    """Names of the columns whose values are all equal (or all missing).
+    """Return column names with zero spread or all values missing.
 
-    DRAGON cannot use such a column: it has variance 0, and standardizing it
-    divides by 0. In the pooled data this does not happen, but in a small
-    subset of samples (one subtype) a feature can be constant.
+    A feature may become constant in a subtype. Drop it before
+    standardization, which requires a positive standard deviation.
     """
     spread = np.nanmax(values, axis=0) - np.nanmin(values, axis=0)
-    # All-missing columns give NaN above; count them as constant too.
+    # All-missing columns have NaN spread and count as constant.
     is_constant = ~(spread > 0)
     return [name for name, constant in zip(names, is_constant) if constant]
 
 
 def to_frame(sample_ids: pl.Series, values: np.ndarray, names: list[str]) -> pl.DataFrame:
-    """Polars table: the sample ID column, then one float64 column per feature."""
+    """Build a Polars table with sample IDs followed by float64 features."""
     features = pl.DataFrame(values, schema=names, orient="row")
     return features.insert_column(0, sample_ids)
 
@@ -101,9 +95,9 @@ def to_frame(sample_ids: pl.Series, values: np.ndarray, names: list[str]) -> pl.
 
 
 def select_methylation_features(data: pl.DataFrame) -> list[str]:
-    """Methylation features with at most MAX_MISSING_SHARE missing values.
+    """Return methylation features with at most MAX_MISSING_SHARE missing values.
 
-    Missing means null or NaN (Polars keeps the two apart).
+    Count both null and NaN values as missing.
     """
     names = columns_with_suffix(data, METHYLATION_SUFFIX)
     missing_share = data.select(pl.col(names).fill_nan(None).null_count() / data.height).row(0)
@@ -123,17 +117,15 @@ def select_expression_features(data: pl.DataFrame) -> list[str]:
 
 
 def clean_methylation(data: pl.DataFrame, features: list[str] | None = None) -> pl.DataFrame:
-    """Clean the methylation layer: select, impute, nonparanormal, standardize.
+    """Impute, rank-transform, and standardize methylation features.
 
-    1. Feature selection: with `features=None`, keep the methylation features
-       with at most 20% missing values (`select_methylation_features`).
-       Otherwise use the given `features` as they are.
-    2. Drop features that are constant (or all missing) in `data`.
-    3. Mean imputation: a missing value becomes the mean of its feature.
-    4. Nonparanormal transform (normal scores of the ranks), then standardize.
+    Use the supplied features or select those with at most 20% missing
+    values. Drop features that are constant or all missing in `data`.
+    Fill each gap with the feature mean, map ranks to normal scores, and
+    standardize.
 
-    Returns a table with `TCGA_barcode` and one float64 column per kept
-    feature, in the order of `data`'s rows.
+    Return `TCGA_barcode` and one float64 column per retained feature,
+    keeping input row order.
     """
     if features is None:
         features = select_methylation_features(data)
@@ -154,16 +146,14 @@ def clean_methylation(data: pl.DataFrame, features: list[str] | None = None) -> 
 
 
 def clean_expression(data: pl.DataFrame, features: list[str] | None = None) -> pl.DataFrame:
-    """Clean the expression layer: select, log(x + 1), standardize.
+    """Log-transform and standardize expression features.
 
-    1. Feature selection: with `features=None`, keep the TFs with TPM > 1 in
-       more than 20% of the samples (`select_expression_features`). Otherwise
-       use the given `features` as they are.
-    2. Drop features that are constant in `data`.
-    3. `log(TPM + 1)` (natural log), then standardize.
+    Use the supplied features or select those with TPM > 1 in more than
+    20% of samples. Require complete expression data, drop constant features,
+    and take the natural log of TPM + 1 before standardizing.
 
-    Returns a table with `TCGA_barcode` and one float64 column per kept
-    feature, in the order of `data`'s rows.
+    Return `TCGA_barcode` and one float64 column per retained feature,
+    keeping input row order.
     """
     if features is None:
         features = select_expression_features(data)
@@ -191,15 +181,13 @@ KAPPA_SEEDS = range(10)
 
 
 def estimate_kappa(n: int, p1: int, p2: int, lambdas: tuple[float, float]) -> tuple[float, float, float]:
-    """Degrees of freedom kappa of the null distribution, one per block.
+    """Estimate the null degrees of freedom for each layer and the cross block.
 
-    Uses netZooPy's `estimate_kappa_dragon`, averaged over 10 simulation
-    seeds exactly as `dragon.estimate_p_values_dragon` does: it simulates
-    data without any true association, fits DRAGON with the given lambdas,
-    and finds kappa by maximum likelihood. Returns (kappa11, kappa22,
-    kappa12) for the methylation, expression and cross blocks. Raises
-    netZooPy's "Unable to optimize kappa" error when the maximum lies outside
-    netZooPy's search interval (1, 1000 n), which happens for small n.
+    As in netZooPy, simulate data without associations for 10 seeds. For each
+    seed, fit DRAGON with the given lambdas and estimate kappa by maximum
+    likelihood. Return the means in methylation, expression, cross order.
+    The search interval (1, 1000 n) can cause netZooPy to raise "Unable to
+    optimize kappa" for small n.
     """
     estimates = [dragon.estimate_kappa_dragon(n, p1, p2, lambdas, seed) for seed in KAPPA_SEEDS]
     kappa = np.mean(estimates, axis=0)
@@ -218,15 +206,14 @@ def null_p_values(r: np.ndarray, scale: float, kappa: float) -> np.ndarray:
 
     the regularized incomplete beta function (`scipy.special.betainc`).
 
-    This is the same distribution that netZooPy uses, but netZooPy evaluates
-    it with a hypergeometric function, `scipy.special.hyp2f1(1/2, (3 - kappa)
-    / 2, 3/2, u)`, one pair at a time in a Python loop. SciPy's hyp2f1 returns
-    NaN once kappa exceeds about 20,000, which happens for strongly shrunken
-    (small-n) networks; netZooPy then reports NaN for every pair of the block.
-    `betainc` is stable for any kappa and works on the whole array at once.
+    Evaluating `betainc` on the whole array avoids netZooPy's per-pair
+    hypergeometric calculation, `scipy.special.hyp2f1(1/2, (3 - kappa) / 2,
+    3/2, u)`. That calculation can yield NaNs once kappa exceeds about 20,000
+    in strongly shrunken networks. A NaN then propagates to the entire block
+    during adjustment.
 
-    With lambda = 1 the layer is shrunk completely, every r is 0 and scale is
-    0; then all p-values are 1, as in netZooPy.
+    When the scale is zero, shrinkage sets every r in the block to zero.
+    Return p = 1 for each pair, as in netZooPy.
     """
     if scale == 0:
         return np.ones_like(r)
@@ -239,14 +226,12 @@ def estimate_p_values(
 ) -> tuple[np.ndarray, np.ndarray, tuple[float, float, float]]:
     """Raw and Benjamini-Hochberg adjusted p-values for a DRAGON fit.
 
-    Follows `dragon.estimate_p_values_dragon`: kappa per block from
-    `estimate_kappa`, the null distribution of each block with its own
-    scale (1 - lambda1, 1 - lambda2, and sqrt((1 - lambda1)(1 - lambda2)) for
-    cross pairs), and the BH adjustment separately within each block. Only
-    the evaluation of the null distribution differs (see `null_p_values`).
+    Estimate kappa per block and use the scale from its shrinkage penalties.
+    Use `null_p_values` for the two-sided probabilities, then adjust them
+    separately within each block.
 
-    Returns (p_adjusted, p_value, kappa); the matrices are symmetric, with
-    the methylation features first and 0 on the diagonal.
+    Return (p_adjusted, p_value, kappa). Both matrices are symmetric, with
+    methylation features first and zeros on the diagonal.
     """
     kappa = estimate_kappa(n, p1, p2, lambdas)
     scales = (
@@ -256,23 +241,23 @@ def estimate_p_values(
     )
 
     p = p1 + p2
-    is_methylation = np.arange(p) < p1
     rows, columns = np.triu_indices(p, k=1)
-    # Block of each upper-triangle pair: 0 methylation, 1 expression, 2 cross.
-    block = np.where(
-        is_methylation[rows] & is_methylation[columns], 0,
-        np.where(~is_methylation[rows] & ~is_methylation[columns], 1, 2),
-    )
+
+    # Rows precede columns in the upper triangle, and methylation comes first.
+    # A methylation column or an expression row identifies a within-layer pair.
+    block = np.where(columns < p1, 0, np.where(rows >= p1, 1, 2))
 
     p_value = np.zeros(len(rows))
     p_adjusted = np.zeros(len(rows))
-    for b in range(3):
-        in_block = block == b
+    for block_index, scale in enumerate(scales):
+        in_block = block == block_index
         if not in_block.any():
             continue
-        p_block = null_p_values(r[rows[in_block], columns[in_block]], scales[b], kappa[b])
-        p_value[in_block] = p_block
-        p_adjusted[in_block] = stats.false_discovery_control(p_block, method="bh")
+
+        block_r = r[rows[in_block], columns[in_block]]
+        block_p_values = null_p_values(block_r, scale, kappa[block_index])
+        p_value[in_block] = block_p_values
+        p_adjusted[in_block] = stats.false_discovery_control(block_p_values, method="bh")
 
     def to_matrix(values):
         matrix = np.zeros((p, p))
@@ -318,15 +303,15 @@ class DragonFit:
 
     @property
     def features(self) -> list[str]:
-        """All features, methylation first: the order of the matrix rows."""
+        """Feature names in matrix order, with methylation first."""
         return self.methylation_features + self.expression_features
 
     def edges(self) -> pl.DataFrame:
-        """One row per feature pair (upper triangle), all pairs, not only edges.
+        """Return one row per feature pair in the upper triangle.
 
-        Columns: `feature_1`, `feature_2`, `layers` ("methylation",
-        "expression" or "cross": which block the pair belongs to),
-        `partial_correlation`, `p_value`, `p_adjusted`. In a cross pair,
+        Each row contains `feature_1`, `feature_2`, `layers`,
+        `partial_correlation`, `p_value`, and `p_adjusted`. The layer label is
+        "methylation", "expression", or "cross". For a cross-layer pair,
         `feature_1` is the methylation feature.
         """
         p1 = len(self.methylation_features)
@@ -349,41 +334,37 @@ class DragonFit:
 
 
 def fit_dragon(methylation: pl.DataFrame, expression: pl.DataFrame) -> DragonFit:
-    """Fit DRAGON: penalties and partial correlations (netZooPy), p-values.
+    """Fit DRAGON and return penalties, partial correlations, and p-values.
 
-    `methylation` and `expression` are the outputs of `clean_methylation` and
-    `clean_expression` for the same samples in the same order. Methylation is
-    the first layer in all three calls, so p1 is the number of methylation
-    features.
+    Pass the outputs of `clean_methylation` and `clean_expression` for the
+    same samples in the same order. Methylation is the first layer.
+    netZooPy estimates the penalties and partial correlations.
+    `estimate_p_values` uses its kappa estimates with the incomplete beta
+    function to evaluate the null distribution.
 
-    The p-values come from `estimate_p_values`: netZooPy's kappa estimate,
-    but a numerically stable evaluation of the null distribution in place of
-    `dragon.estimate_p_values_dragon` (whose hypergeometric function gives
-    NaN for large kappa, i.e. for strongly shrunken networks).
-
-    netZooPy's errors are not caught. The kappa estimate is a maximum
-    likelihood fit on simulated data; with few samples and many features it
-    can fail with "Unable to optimize kappa". The error then gets a note with
-    n, p1 and p2.
+    Errors propagate to the caller. A p-value estimation error includes
+    the sample count and both feature counts.
     """
     if not methylation[SAMPLE_ID].equals(expression[SAMPLE_ID]):
         raise ValueError("methylation and expression must have the same samples in the same order")
 
-    X1 = methylation.drop(SAMPLE_ID).to_numpy()
-    X2 = expression.drop(SAMPLE_ID).to_numpy()
-    n, p1 = X1.shape
-    p2 = X2.shape[1]
+    methylation_values = methylation.drop(SAMPLE_ID).to_numpy()
+    expression_values = expression.drop(SAMPLE_ID).to_numpy()
+    n, p1 = methylation_values.shape
+    p2 = expression_values.shape[1]
     seconds = {}
 
     # 1. One shrinkage penalty per layer, chosen to minimize the estimated risk.
     start = time.perf_counter()
-    lambdas, _risk_grid = dragon.estimate_penalty_parameters_dragon(X1, X2)
+    lambdas, _risk_grid = dragon.estimate_penalty_parameters_dragon(
+        methylation_values, expression_values
+    )
     seconds["estimate_penalty_parameters_dragon"] = time.perf_counter() - start
     lambdas = (float(lambdas[0]), float(lambdas[1]))
 
-    # 2. Shrunken covariance -> precision matrix -> partial correlations.
+    # 2. Compute partial correlations from the shrunken covariance.
     start = time.perf_counter()
-    r = dragon.get_partial_correlation_dragon(X1, X2, lambdas)
+    r = dragon.get_partial_correlation_dragon(methylation_values, expression_values, lambdas)
     seconds["get_partial_correlation_dragon"] = time.perf_counter() - start
 
     # 3. p-values from the null distribution of r (kappa estimate included).

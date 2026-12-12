@@ -1,23 +1,19 @@
-"""PanCancer Atlas molecular subtypes of the TCGA-BRCA samples (incl. PAM50).
+"""PanCancer Atlas molecular subtypes for TCGA-BRCA, including PAM50.
 
-The table comes from TCGAbiolinks: its function ``PanCancerAtlas_subtypes()``
-returns the object ``pancan2018`` stored in the package's ``R/sysdata.rda``.
-We download that file from GitHub at a fixed commit (the same one that
-``exploration/tools/get_brca_subtypes.R`` uses), so the result does not change
-when the package changes, and read it with the ``rdata`` package, without R.
+The R pipeline's ``6.getSubtypes.R`` calls TCGAbiolinks'
+``PanCancerAtlas_subtypes()``, which returns ``pancan2018`` from
+``R/sysdata.rda``. The Python downloader reads the same object with
+``rdata`` and pins the package's GitHub commit for reproducible labels.
 
-``pancan2018`` has one row per TCGA sample of all cancer types, with the
-columns ``pan.samplesID``, ``cancer.type`` and one column per subtype
-classification (``Subtype_mRNA`` holds PAM50 for BRCA). For BRCA,
-``pan.samplesID`` is the full 28-character aliquot barcode, for example
-``TCGA-E2-A158-11A-22R-A12D-07``; its first 16 characters are the sample
-(``-01A`` tumor, ``-11A`` normal tissue, which is also classified). We keep
-all columns and the rows with ``cancer.type == "BRCA"`` (1218 rows).
-Derived columns, such as the 16-character ``shortID`` the R scripts add, are
-left to the notebook.
+``pancan2018`` has one row per sample across cancer types. In BRCA,
+``Subtype_mRNA`` holds PAM50 and ``pan.samplesID`` holds the 28-character
+aliquot barcode, for example ``TCGA-E2-A158-11A-22R-A12D-07``. The first
+16 characters identify the sample, including the sample type
+(``-01A`` for primary tumor, ``-11A`` for normal tissue).
 
-Result: ``data/python/parquet/subtypes.parquet``.
-"""
+The output, ``data/python/parquet/subtypes.parquet``, keeps all columns for
+the 1,218 rows with ``cancer.type == "BRCA"``. The notebook derives the
+16-character barcode when it joins PAM50 labels to the assay data."""
 
 import warnings
 
@@ -38,10 +34,8 @@ OBJECT_NAME = "pancan2018"
 
 def parse(rda_file) -> pa.Table:
     """Read ``pancan2018`` from the ``.rda`` file and keep the BRCA rows."""
-    # sysdata.rda holds many objects with R classes (tibbles, readr column
-    # specs) that rdata has no special converter for. It falls back to plain
-    # data frames and lists and warns for every class; the warnings are
-    # harmless here, so we silence them.
+    # rdata warns when it falls back to plain data frames and lists for R
+    # classes such as tibbles. That conversion suffices for pancan2018.
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", UserWarning)
         objects = rdata.read_rda(rda_file)
@@ -54,9 +48,11 @@ def parse(rda_file) -> pa.Table:
     # pandas hands its text columns to PyArrow as large_string (64-bit
     # offsets, for huge columns). Plain string is enough here and matches the
     # other parquet files.
-    schema = pa.schema(
-        [(field.name, pa.string() if field.type == pa.large_string() else field.type) for field in table.schema]
-    )
+    fields = [
+        (field.name, pa.string() if field.type == pa.large_string() else field.type)
+        for field in table.schema
+    ]
+    schema = pa.schema(fields)
     return table.cast(schema)
 
 

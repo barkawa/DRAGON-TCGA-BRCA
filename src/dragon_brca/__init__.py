@@ -1,9 +1,9 @@
-"""Python port of the DRAGON TCGA-BRCA pipeline.
+"""Download TCGA-BRCA datasets and fit DRAGON networks.
 
-Modules:
-    paths      where data lives (everything under data/python/)
-    resources  thread limits from the number of physical CPU cores
-    http       plain file downloads
-    gdc        GDC API: file queries, batched archive downloads, archive reading
-    download   one downloader per external dataset (CLI: python -m dragon_brca.download)
+``paths`` resolves data directories under ``data/python/``. Call
+``resources.set_thread_limits()`` before loading numerical libraries.
+
+Run ``python -m dragon_brca.download <dataset>`` to fetch a dataset.
+The downloaders use ``http`` for individual files and ``gdc`` for queries
+and batch archives. ``model`` cleans the assay layers and fits the networks.
 """

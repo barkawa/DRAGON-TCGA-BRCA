@@ -1,31 +1,22 @@
-"""GDC API: file queries, batched archive downloads and archive reading.
+"""Query GDC files and convert their batch archives to Parquet.
 
-A GDC file dataset (methylation, expression) becomes one parquet file in
-three steps, which ``build_parquet()`` runs in order:
+``build_parquet()`` sorts the files by ID and groups them into batches by
+uncompressed size. It downloads one gzipped tar archive per batch with
+``POST /data``. Parallel requests make use of multiple connections, and
+completed archives are reused when a run resumes.
 
-1. **Batch.** The files (from ``query_files()``), sorted by file_id, are
-   grouped into batches of about ``BATCH_TARGET_BYTES`` raw bytes.
-2. **Download (phase 1).** Each batch is fetched with one ``POST /data``
-   request, which returns a gzipped tar archive. Many batches download in
-   parallel, because the GDC limits the speed of each single connection.
-   Each archive is written to ``batch-<k>.tar.gz.part`` and renamed to
-   ``batch-<k>.tar.gz`` when complete. Archives that already exist are
-   skipped: that is how an interrupted run resumes.
-3. **Parse and write (phase 2).** The archives are read one after another.
-   Every member is checked (size, MD5, complete member set), parsed by a
-   dataset-specific callback into a PyArrow table, and appended to one
-   parquet file. When all archives are done, the parquet file gets its final
-   name and the archives are deleted.
+The writer streams archives in batch order. It checks each member's size
+and MD5 before passing it to the parser, and checks for missing members at
+the end of each archive. Once all batches pass and the Parquet file is
+closed and renamed, the writer deletes the archives.
 
-A dataset module only has to provide the query filters and fields, a parse
-callback and the output schema::
+Each dataset provides its query filters, fields, parser, and output schema::
 
     files = gdc.query_files(FILTERS, FIELDS)
     gdc.build_parquet(files, "methylation", parse_file, SCHEMA)
 
-where ``parse_file(file, content)`` gets one file's metadata (a dict as
-returned by ``query_files``) and its raw bytes, and returns a table with the
-columns of ``SCHEMA``.
+The parser receives one file's metadata from ``query_files()`` and its raw
+bytes. It returns a PyArrow table with the columns of ``SCHEMA``.
 """
 
 import datetime
@@ -48,9 +39,8 @@ from dragon_brca.http import DEFAULT_TIMEOUT, part_path, save_response
 
 GDC_API = "https://api.gdc.cancer.gov"
 
-# Raw (uncompressed) size a batch aims for. About 4 methylation or 12
-# expression files. Larger batches mean fewer requests; smaller batches mean
-# less work lost when a download is interrupted. To be tuned in a benchmark.
+# About 4 methylation or 12 expression files per batch. A larger batch
+# saves requests and takes longer to download again after an interruption.
 BATCH_TARGET_BYTES = 50 * 1024 * 1024
 
 # Number of parallel connections. The GDC sends roughly 2-3 MB/s per
@@ -75,10 +65,9 @@ class ArchiveError(Exception):
 
 
 def make_client(connections: int = 1) -> httpx.Client:
-    """An HTTP client for the GDC API, allowing ``connections`` parallel connections.
+    """Create a GDC client with a pool of up to ``connections`` connections.
 
-    One client is shared by all download threads (httpx clients are
-    thread-safe); it keeps a pool of open connections.
+    All download threads can share this client.
     """
     limits = httpx.Limits(max_connections=connections, max_keepalive_connections=connections)
     return httpx.Client(base_url=GDC_API, timeout=DEFAULT_TIMEOUT, limits=limits)
@@ -96,13 +85,13 @@ def query(
     sort: str,
     expand: list[str] | None = None,
 ) -> list[dict]:
-    """All hits of a GDC search endpoint (``files``, ``cases``, ...), paged.
+    """Return all hits from a paginated GDC search endpoint.
 
     ``filters`` is a GDC filter in JSON form, for example
     ``{"op": "in", "content": {"field": "cases.project.project_id",
-    "value": ["TCGA-BRCA"]}}``. Each hit is a (nested) dict with the requested
-    fields. ``sort`` (for example ``"file_id:asc"``) must name a field that
-    identifies a hit; a fixed order keeps the pages from overlapping.
+    "value": ["TCGA-BRCA"]}}``. Each hit is a dict with the requested fields.
+    Sort by a field that identifies a hit, such as ``"file_id:asc"``, to keep
+    the order stable across pages.
     """
     hits = []
     with make_client() as client:
@@ -117,22 +106,28 @@ def query(
             }
             if expand:
                 body["expand"] = ",".join(expand)
+
             response = client.post(f"/{endpoint}", json=body)
             response.raise_for_status()
             result = response.json()
+
             # Some query errors (e.g. sorting on an unknown field) come back
             # with status 200, an empty hit list and an "error" entry.
             if "error" in result:
                 raise RuntimeError(f"GDC query on /{endpoint} failed: {result['error']}")
-            data = result["data"]
-            hits.extend(data["hits"])
-            if not data["hits"] or len(hits) >= data["pagination"]["total"]:
+
+            page = result["data"]
+            page_hits = page["hits"]
+            hits.extend(page_hits)
+            if not page_hits or len(hits) >= page["pagination"]["total"]:
                 return hits
 
 
 def query_files(filters: dict, fields: list[str]) -> list[dict]:
     """All files matching ``filters``, with ``fields`` plus ``REQUIRED_FILE_FIELDS``."""
-    all_fields = REQUIRED_FILE_FIELDS + [f for f in fields if f not in REQUIRED_FILE_FIELDS]
+    all_fields = REQUIRED_FILE_FIELDS + [
+        field for field in fields if field not in REQUIRED_FILE_FIELDS
+    ]
     return query("files", filters, all_fields, sort="file_id:asc")
 
 
@@ -160,9 +155,8 @@ FILE_METADATA_FIELDS = [
     "associated_entities.entity_submitter_id",  # the aliquot barcode
 ]
 
-# A string type whose values are stored once in a dictionary and referenced by
-# small integer indices. A file's metadata repeats on each of its ~486k rows,
-# so this makes the repetition almost free, in memory and on disk.
+# Dictionary encoding stores a file's repeated metadata as one string per
+# distinct value and an integer index per row.
 DICT_STRING = pa.dictionary(pa.int32(), pa.string())
 
 # The metadata columns that come first in every assay table, one value per file.
@@ -202,11 +196,9 @@ def file_metadata(file: dict) -> dict[str, str | None]:
 
 
 def add_file_metadata(file: dict, table: pa.Table) -> pa.Table:
-    """Put the metadata columns of ``file`` in front of ``table``.
+    """Prepend dictionary-encoded metadata columns to the assay table.
 
-    Every metadata column holds the same value on all rows. It is built as a
-    dictionary array: a dictionary with that one value, and an index (0) per
-    row.
+    Each metadata column repeats one value across the file's rows.
     """
     n_rows = table.num_rows
     columns = {}
@@ -224,28 +216,27 @@ def add_file_metadata(file: dict, table: pa.Table) -> pa.Table:
 
 
 def make_batches(files: list[dict], target_bytes: int = BATCH_TARGET_BYTES) -> list[list[dict]]:
-    """Group files, sorted by file_id, into batches of about ``target_bytes``.
+    """Group files in file_id order into batches of about ``target_bytes``.
 
-    Files are added to the current batch until the next file would push it
-    over ``target_bytes``; then a new batch starts. A single file larger than
-    ``target_bytes`` gets a batch of its own.
-
-    Sorting makes the batches reproducible: the same file list always gives
-    the same batches, so ``batch-<k>`` means the same files in every run, and
-    a resumed run can reuse the archives of an earlier one.
+    Start a new batch when adding the next file would exceed
+    ``target_bytes``. A larger file gets its own batch. Sorting assigns the
+    same files to the same batch number on resumed runs with the same input.
     """
     batches = []
-    current = []
-    current_bytes = 0
-    for file in sorted(files, key=lambda f: f["file_id"]):
-        if current and current_bytes + file["file_size"] > target_bytes:
-            batches.append(current)
-            current = []
-            current_bytes = 0
-        current.append(file)
-        current_bytes += file["file_size"]
-    if current:
-        batches.append(current)
+    batch = []
+    batch_bytes = 0
+    for file in sorted(files, key=lambda file: file["file_id"]):
+        file_bytes = file["file_size"]
+        if batch and batch_bytes + file_bytes > target_bytes:
+            batches.append(batch)
+            batch = []
+            batch_bytes = 0
+
+        batch.append(file)
+        batch_bytes += file_bytes
+
+    if batch:
+        batches.append(batch)
     return batches
 
 
@@ -267,19 +258,13 @@ def download_batch(
 ) -> Path:
     """Download one batch as a gzipped tar archive to ``dest``.
 
-    ``POST /data`` with several ids returns a tar.gz holding
-    ``<file_id>/<file_name>`` for each file, plus a ``MANIFEST.txt``. It is
-    sent in chunks without a total length, so it cannot be resumed; an
-    interrupted batch is downloaded again from the start.
+    The archive contains ``<file_id>/<file_name>`` for each file and a
+    ``MANIFEST.txt``. Request ``"compress": true`` to get an archive even for
+    a single-file batch.
 
-    A network error (``httpx.TransportError``) is retried up to
-    ``DOWNLOAD_ATTEMPTS`` times in total. The GDC now and then closes a
-    connection without sending a response, typically right at the start of a
-    run when many requests open at once; without a retry, one such hiccup
-    stops the whole run.
-
-    ``"compress": true`` is needed for batches of a single file: without it,
-    the GDC sends that file as it is instead of an archive.
+    Allow up to ``DOWNLOAD_ATTEMPTS`` total attempts for transport errors.
+    The GDC sometimes drops connections at the start of a parallel download.
+    Each retry starts at the beginning of the archive.
     """
     ids = [file["file_id"] for file in batch]
     for attempt in range(1, DOWNLOAD_ATTEMPTS + 1):
@@ -287,9 +272,7 @@ def download_batch(
             with client.stream("POST", "/data", json={"ids": ids, "compress": True}) as response:
                 return save_response(response, dest, on_chunk)
         except httpx.TransportError as error:
-            # Network-level failures only (dropped connection, timeout);
-            # HTTP error statuses are not retried. save_response has already
-            # deleted the .part file, so the next attempt starts from scratch.
+            # save_response cleans up any partial download before a retry.
             if attempt == DOWNLOAD_ATTEMPTS:
                 raise
             tqdm.write(f"{dest.name}: {error!r}, attempt {attempt + 1} of {DOWNLOAD_ATTEMPTS}")
@@ -304,22 +287,22 @@ def download_batches(
     download_dir: Path,
     connections: int = DEFAULT_CONNECTIONS,
 ) -> None:
-    """Phase 1: download all batches that are not yet in ``download_dir``.
+    """Download the batch archives missing from ``download_dir``.
 
-    Runs ``connections`` downloads in parallel threads that share one HTTP
-    client. If any download fails (or the user presses Ctrl-C), the other
-    threads are stopped and the error is raised; the completed archives stay,
-    so the next run continues where this one stopped. Each batch retries
-    network errors a few times (see ``download_batch``); anything beyond that
-    is handled by re-running.
+    The download threads share one HTTP client. If a batch fails after
+    retries, or the user presses Ctrl-C, cancel pending downloads and stop
+    active downloads at their next chunk. The next run reuses completed
+    archives.
     """
     # Leftovers of an interrupted run. Partial downloads are never resumed.
     for stale in download_dir.glob("*.part"):
         stale.unlink()
 
-    missing = [k for k in range(len(batches)) if not batch_path(download_dir, k).exists()]
-    print(f"{len(batches)} batches, {len(batches) - len(missing)} already downloaded")
-    if not missing:
+    missing_batches = [
+        index for index in range(len(batches)) if not batch_path(download_dir, index).exists()
+    ]
+    print(f"{len(batches)} batches, {len(batches) - len(missing_batches)} already downloaded")
+    if not missing_batches:
         return
 
     # One progress bar for the received (compressed) bytes of all threads.
@@ -338,12 +321,18 @@ def download_batches(
         executor = ThreadPoolExecutor(max_workers=connections)
         try:
             futures = [
-                executor.submit(download_batch, client, batches[k], batch_path(download_dir, k), on_chunk)
-                for k in missing
+                executor.submit(
+                    download_batch,
+                    client,
+                    batches[index],
+                    batch_path(download_dir, index),
+                    on_chunk,
+                )
+                for index in missing_batches
             ]
             for done, future in enumerate(as_completed(futures), start=1):
                 future.result()  # re-raises an error of the download thread
-                progress.set_postfix_str(f"batches {done}/{len(missing)}")
+                progress.set_postfix_str(f"batches {done}/{len(missing_batches)}")
         except BaseException:
             # Stop the running downloads at their next chunk and drop the
             # queued ones, so the error (or Ctrl-C) takes effect quickly.
@@ -368,10 +357,9 @@ def read_archive(archive: Path, batch: list[dict]) -> Iterator[tuple[str, bytes]
     size and MD5 must match. After the last member, the set of members must
     be complete. Any problem raises ``ArchiveError``.
 
-    The archive is read as a stream (mode ``r|gz``): members come in archive
-    order, and only one member is in memory at a time. A truncated or corrupt
-    gzip is only noticed when the reader reaches the damaged part, so a
-    caller may already have received some members when the error comes.
+    Streaming mode (``r|gz``) yields members in archive order and keeps one
+    member in memory at a time. Truncation or corruption can surface after
+    earlier members have been yielded.
     """
     expected = {f"{file['file_id']}/{file['file_name']}": file for file in batch}
     seen = set()
@@ -386,6 +374,7 @@ def read_archive(archive: Path, batch: list[dict]) -> Iterator[tuple[str, bytes]
                     raise ArchiveError(f"{archive.name}: unexpected member {member.name}")
                 if member.name in seen:
                     raise ArchiveError(f"{archive.name}: duplicate member {member.name}")
+
                 content = tar.extractfile(member).read()
                 if len(content) != file["file_size"]:
                     raise ArchiveError(
@@ -393,6 +382,7 @@ def read_archive(archive: Path, batch: list[dict]) -> Iterator[tuple[str, bytes]
                     )
                 if hashlib.md5(content).hexdigest() != file["md5sum"]:
                     raise ArchiveError(f"{archive.name}: MD5 mismatch for {member.name}")
+
                 seen.add(member.name)
                 yield file["file_id"], content
     except (tarfile.TarError, EOFError, zlib.error, OSError) as error:
@@ -413,20 +403,18 @@ def write_parquet(
     schema: pa.Schema,
     metadata: dict[str, str] | None = None,
 ) -> Path:
-    """Phase 2: parse all downloaded archives into one parquet file.
+    """Parse downloaded archives into one zstd-compressed Parquet file.
 
-    For every validated file, ``parse(file, content)`` returns a table with
-    the columns of ``schema`` (it is cast to ``schema``, so e.g. int64 values
-    become int32). The tables are appended to ``<parquet_file>.part`` with
-    zstd compression; ``metadata`` is stored as parquet key-value metadata.
+    Cast each table from ``parse(file, content)`` to ``schema`` before
+    appending it to ``<parquet_file>.part``. Store ``metadata`` with the schema.
 
-    If an archive is bad, it is deleted and ``ArchiveError`` is raised; the
-    next run downloads that batch again. In any error the ``.part`` file is
-    deleted, so a parquet file with the final name is always complete. Only
-    after the rename are the archives deleted.
+    An ``ArchiveError`` removes the affected archive so the next run downloads
+    it again. A failure during parsing or writing removes the partial Parquet
+    file. A successful write renames it and then removes the batch archives.
     """
     files_by_id = {file["file_id"]: file for batch in batches for file in batch}
     part = part_path(parquet_file)
+
     try:
         with pq.ParquetWriter(part, schema.with_metadata(metadata or {}), compression="zstd") as writer:
             for k, batch in enumerate(tqdm(batches, unit="batch", desc="parse")):
@@ -441,6 +429,7 @@ def write_parquet(
     except BaseException:
         part.unlink(missing_ok=True)
         raise
+
     os.replace(part, parquet_file)
 
     for k in range(len(batches)):
@@ -457,9 +446,8 @@ def build_parquet(
 ) -> Path:
     """Download ``files`` and write them to ``data/python/parquet/<dataset>.parquet``.
 
-    Runs batching, phase 1 and phase 2 (see the module docstring). Does
-    nothing if the parquet file already exists. The parquet metadata records
-    the GDC data release and the download date.
+    Reuse an existing Parquet file if present. Otherwise, batch and download
+    the files and record the GDC release and download date in the output.
     """
     parquet_file = paths.parquet_path(dataset)
     if parquet_file.exists():

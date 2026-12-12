@@ -13,31 +13,21 @@
 # ---
 
 # %% [markdown]
-# # C2: networks per subtype
+# # C2. PAM50 subtype networks
 #
-# **Question.** How do the DRAGON networks of the PAM50 subtypes (LumA, LumB,
-# Basal, Her2, Normal-like) differ from each other?
+# How do the DRAGON networks differ across PAM50 subtypes? Fit each
+# subtype on all its samples, then repeat the fits on equal-size subsamples
+# to examine how sample size affects the comparisons.
 #
-# **Plan of this notebook:**
-#
-# 1. Split the analysis dataset by subtype.
-# 2. Fit one DRAGON network per subtype on all of its samples ("full n").
-# 3. Fit all subtypes again on random subsamples of the same size ("equal n"),
-#    a few times with fixed seeds, because the number of edges depends strongly
-#    on the number of samples.
-# 4. Compare the networks: penalties λ, edge counts, edge overlap, agreement of
-#    the partial correlations, subtype-specific edges, and the same-gene check
-#    of C1.
-#
-# The pooled network from `pipeline.ipynb` (all 777 samples) serves as the
-# reference wherever it helps.
+# Use the pooled network from `pipeline.ipynb` (777 samples) as a reference
+# for shrinkage, significant edges, and partial correlations.
 
 # %% [markdown]
 # ## Setup
 #
-# As in the other notebooks: the thread limits must be set before NumPy or
-# Polars is imported. A small timer records how long each step takes; the last
-# cell prints the times and the peak memory.
+# Set thread limits before loading NumPy or Polars. Locate the pooled fit
+# and the directories for subtype fits and figures. The last cell reports
+# elapsed time per step and peak memory.
 
 # %%
 from dragon_brca.resources import set_thread_limits
@@ -47,6 +37,7 @@ thread_count = set_thread_limits()
 import json
 import time
 from importlib.metadata import version
+from itertools import combinations, product
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -66,17 +57,17 @@ step_seconds = {}
 
 
 def record_step(name, start):
-    """Store and print the time since `start` (from time.perf_counter())."""
+    """Record and print elapsed time since the step started."""
     seconds = time.perf_counter() - start
     step_seconds[name] = seconds
     print(f"[{name}] {seconds:.1f} s")
 
 
 # %% [markdown]
-# **Chart style**, shared by all figures and consistent with C1: blue for
-# "all pairs", orange for "significant", dark gray text, light axes. Heat maps
-# use one hue (blue), light for 0 and dark for 1, and print the value in each
-# cell, because there are only a few cells.
+# ## Figure setup
+#
+# Use the same blue and orange as C1 for total and significant pairs.
+# The heat maps use a blue scale from 0 to 1 and label each cell.
 
 # %%
 from matplotlib.colors import LinearSegmentedColormap
@@ -93,7 +84,7 @@ SEQUENTIAL_BLUE = LinearSegmentedColormap.from_list(
 
 
 def style_axis(axis):
-    """Recessive axes: no top/right spines, muted ticks."""
+    """Hide the top and right spines and mute the tick labels."""
     axis.spines[["top", "right"]].set_visible(False)
     axis.spines[["left", "bottom"]].set_color(COLOR_MUTED)
     axis.tick_params(colors=COLOR_MUTED)
@@ -113,13 +104,14 @@ def draw_heatmap(axis, matrix, names, title):
     axis.tick_params(length=0, colors=COLOR_TEXT)
     for spine in axis.spines.values():
         spine.set_visible(False)
-    for i in range(len(names)):
-        for j in range(len(names)):
-            value = matrix[i, j]
-            label = "–" if np.isnan(value) else f"{value:.2f}"
+    for row in range(len(names)):
+        for column in range(len(names)):
+            value = matrix[row, column]
+            is_missing = np.isnan(value)
+            label = "–" if is_missing else f"{value:.2f}"
             # White text on dark cells, dark text on light cells.
-            text_color = "white" if (not np.isnan(value) and value > 0.55) else COLOR_TEXT
-            axis.text(j, i, label, ha="center", va="center", fontsize=8.5, color=text_color)
+            text_color = "white" if not is_missing and value > 0.55 else COLOR_TEXT
+            axis.text(column, row, label, ha="center", va="center", fontsize=8.5, color=text_color)
     axis.set_title(title, fontsize=10, color=COLOR_TEXT)
     return image
 
@@ -127,16 +119,13 @@ def draw_heatmap(axis, matrix, names, title):
 # %% [markdown]
 # ## 1. Split the data by subtype
 #
-# The analysis dataset has one row per sample and the column `Subtype_mRNA`
-# (the PAM50 subtype). The 7 samples without a subtype are left out.
+# Group the analysis dataset by `Subtype_mRNA` (the PAM50 label).
+# Seven samples lack a label.
 #
-# **Feature set.** Every subtype network uses the *pooled* feature set, i.e.
-# the features that survived cleaning in `pipeline.ipynb`. We read their
-# names from the columns of the pooled `dragon_input.parquet`. With the same
-# features, the networks share their nodes and can be compared pair by pair.
-# The cleaning filters (missing values, expression level) are therefore not
-# re-applied per subtype; only features that are constant within a subtype
-# are dropped, because DRAGON cannot use a feature with variance 0.
+# Read the feature names that survived pooled cleaning from
+# `dragon_input.parquet`. Reusing those methylation and expression
+# features lets us compare networks pair by pair. Each subtype fit drops
+# features that become constant in its samples.
 
 # %%
 step_start = time.perf_counter()
@@ -145,9 +134,7 @@ analysis_dataset = pl.read_parquet(paths.interim_dir() / "analysis_dataset.parqu
 with_subtype = analysis_dataset.filter(pl.col("Subtype_mRNA").is_not_null())
 print(f"Samples: {analysis_dataset.height}, with a subtype: {with_subtype.height}")
 
-subtype_sizes = (
-    with_subtype.group_by("Subtype_mRNA").len().sort("len", descending=True)
-)
+subtype_sizes = with_subtype.group_by("Subtype_mRNA").len().sort("len", descending=True)
 # Largest group first: LumA, LumB, Basal, Her2, Normal.
 SUBTYPES = subtype_sizes["Subtype_mRNA"].to_list()
 group_size = dict(zip(subtype_sizes["Subtype_mRNA"], subtype_sizes["len"]))
@@ -161,51 +148,38 @@ print(f"Pooled features: {len(pooled_methylation)} methylation, {len(pooled_expr
 record_step("1 Split", step_start)
 
 # %% [markdown]
-# ## 2. Fitting with a cache
+# ## 2. Fit DRAGON and cache network results
 #
-# **About the p-values.** A first run of this notebook used netZooPy's
-# `estimate_p_values_dragon`, as `pipeline.ipynb` then also did. For the
-# subtype networks it returned **NaN for every pair** of whole blocks (LumB and Basal:
-# all three blocks; LumA: the methylation block). The cause is numerical: the
-# null distribution of r has a degrees-of-freedom parameter κ, which is large
-# when a network is strongly shrunken (large λ, i.e. small n), and SciPy's
-# hypergeometric function, which netZooPy uses to evaluate the distribution,
-# returns NaN once κ exceeds about 20,000. Benjamini–Hochberg then turns one
-# NaN into NaN for the whole block.
+# **P-value calculation.** In an earlier run, netZooPy's
+# `estimate_p_values_dragon` returned NaN for all three blocks in LumB
+# and Basal and for the methylation block in LumA. Strongly shrunken fits
+# can have large null degrees of freedom (κ). SciPy's hypergeometric
+# calculation can return NaN at κ above about 20,000, and one NaN
+# propagates through Benjamini–Hochberg to the whole block.
 #
-# `model.fit_dragon` therefore now computes the p-values itself
-# (`model.estimate_p_values`): the same κ estimate (netZooPy's
-# `estimate_kappa_dragon`) and the same null distribution, but evaluated with
-# the regularized incomplete beta function, which is stable for any κ. On the
-# pooled network both give the same edges at FDR < 0.005 and < 0.05 (checked
-# against the pooled network's earlier netZooPy p-values;
-# `tests/test_model.py` compares both on small data). It is also much faster:
-# no Python loop over 4.1M pairs.
+# `model.fit_dragon` estimates κ with netZooPy and evaluates the same null
+# distribution with the regularized incomplete beta function, vectorized
+# over all 4.1 million pairs. Both methods selected the same pooled edges
+# at FDR < 0.005 and FDR < 0.05. `tests/test_model.py` compares the methods
+# on a small dataset.
 #
-# **Cache.** One fit still takes about a minute (mostly the κ estimate, which
-# refits DRAGON on 10 simulated datasets), and this notebook needs a dozen.
-# So every fit is written to disk, and **a fit whose output already exists is
-# loaded instead of refitted**. Re-running the notebook (for example after
-# editing a text cell) therefore takes only a few minutes.
+# **Cache.** A fit takes about a minute, mostly for the 10 simulations
+# that estimate κ. Each fit writes `edges.parquet` (one row per feature
+# pair) and `run_metadata.json` (sample IDs, feature counts, λ, κ, and
+# timings). Reruns load the metadata and read the edges when needed.
+# To force a refit, remove its directory under
+# `data/python/processed/subtypes/` and rerun the notebook.
 #
-# - Output per fit: a folder with `edges.parquet` (one row per feature pair,
-#   as for the pooled network) and `run_metadata.json` (n, number of features,
-#   λ, κ, timings, the samples used).
-# - **To force a refit**, delete the fit's folder (or all of
-#   `data/python/processed/subtypes/`) and run the notebook again.
-#
-# **Failures.** For small n, the κ estimate can fail with "Unable to
-# optimize kappa": netZooPy searches κ only up to 1000 n. `fit_or_load`
-# catches the error, prints it, and writes a `run_metadata.json` with
-# `"status": "failed"` and the message, so the failure is cached too. A failed
-# fit is left out of all comparisons.
+# For small groups, netZooPy's κ search is limited to 1000 n and can raise
+# "Unable to optimize kappa". `fit_or_load` records a failed fit and its
+# error in `run_metadata.json`. Comparisons use successful fits.
 
 # %%
 def fit_or_load(samples, output_dir, description):
-    """Fit DRAGON on `samples` (rows of the analysis dataset) or load the cached fit.
+    """Fit DRAGON on these samples or reuse the cached run.
 
-    Returns the run metadata (a dict). Its "status" is "fitted" or "failed".
-    The edges stay on disk; `load_edges` reads them when they are needed.
+    Return metadata with status "fitted" or "failed". Successful fits
+    store their edges on disk for `load_edges` to read later.
     """
     metadata_path = output_dir / "run_metadata.json"
     if metadata_path.exists():
@@ -246,12 +220,12 @@ def fit_or_load(samples, output_dir, description):
 
 
 # %% [markdown]
-# ## 3. Full-n fits: one network per subtype, all its samples
+# ## 3. Fit each subtype on all its samples
 #
-# Within each subtype the data is cleaned again (`clean_methylation`,
-# `clean_expression` with the pooled feature lists): imputation, the
-# nonparanormal transform and standardization now use only the samples of that
-# subtype. The functions print any feature they drop as constant.
+# Clean each group using the pooled feature lists. Imputation, the
+# nonparanormal transform, and standardization use the samples within
+# that group. The cleaning functions report any constant features they
+# drop before fitting.
 
 # %%
 step_start = time.perf_counter()
@@ -269,23 +243,16 @@ print(f"Failed: {failed_subtypes}")
 record_step("3 Full-n fits", step_start)
 
 # %% [markdown]
-# ## 4. Equal-n fits: all subtypes subsampled to the same size
+# ## 4. Refit subtypes at the same sample size
 #
-# The number of significant edges grows with n (more samples give smaller
-# p-values for the same r), and the penalty λ shrinks with n. Raw comparisons
-# between a network on 414 samples and one on 34 samples therefore mostly
-# measure group size. To compare like with like, every subtype is also fitted
-# on a **random subsample of `EQUAL_N` samples**, the size of the smallest
-# subtype whose full fit worked.
+# Sample size affects both the shrinkage penalty λ and the p-value for a
+# given partial correlation. Fit each subtype on `EQUAL_N` samples, the
+# size of the smallest subtype whose full fit succeeded.
 #
-# - The subsample is drawn without replacement with a fixed seed
-#   (`DataFrame.sample(n, seed=...)`), so it is the same in every run.
-# - **5 repeats** (seeds 0 to 4): enough to see how much the result depends
-#   on which samples were drawn, at about a minute per fit. More repeats would
-#   only tighten the ranges.
-# - For the smallest subtype the "subsample" is the whole group, so its full-n
-#   fit is reused for every seed (refitting the same samples would give the
-#   same network).
+# Draw five subsamples without replacement using seeds 0 through 4.
+# The repeats show how much results depend on the sampled rows. The
+# smallest subtype reuses its full fit for all five seeds because it
+# already has `EQUAL_N` samples.
 
 # %%
 step_start = time.perf_counter()
@@ -314,27 +281,22 @@ print(f"\nFailed equal-n fits: {failed_equal_n}")
 record_step("4 Equal-n fits", step_start)
 
 # %% [markdown]
-# ## 5. Load the networks, aligned pair by pair
+# ## 5. Align feature pairs across networks
 #
-# Every network has one row per feature pair. To compare networks, we line
-# their pairs up in one wide table: one row per pair of the **pooled**
-# network, one column per network. The rows are matched by a join on
-# `(feature_1, feature_2)`. A pair whose feature was dropped as constant in a
-# subtype gets a missing value there.
+# Join each network to the pooled pairs on `(feature_1, feature_2)` so
+# each row describes the same pair across all fits. A pair has a null in
+# a subtype that dropped one of its features as constant.
 #
-# Four tables come out, all with the same rows (in the order of `pair_keys`):
+# `full_r` and `full_p_adjusted` hold partial correlations and adjusted
+# p-values for the full fits, with the pooled fit first. `equal_r` and
+# `equal_p_adjusted` hold the same statistics for each equal-n fit, with
+# columns named by subtype and seed (for example, `LumA/0`). At up to 20
+# networks, two float64 statistics for 4.1 million pairs take about 1.3 GB.
 #
-# - `full_r`, `full_p_adjusted`: partial correlations and adjusted p-values of
-#   the full-n networks, the pooled network as the first column;
-# - `equal_r`, `equal_p_adjusted`: the same for the equal-n fits, one column
-#   per subtype and seed, named e.g. `LumA/0`.
-#
-# That is about 4.1M pairs × 2 values × up to 20 networks of float64, ~1.3 GB.
-#
-# An **edge** is a pair with `p_adjusted < 0.005`, the threshold of the paper
-# (Benjamini–Hochberg within each block). `full_significant` and
-# `equal_significant` hold this as True/False; a missing pair counts as no
-# edge.
+# Use the paper's FDR < 0.005 threshold to mark edges in
+# `full_significant` and `equal_significant`. Each adjusted p-value comes
+# from Benjamini–Hochberg within its block. Missing pairs count as absent
+# edges.
 
 # %%
 step_start = time.perf_counter()
@@ -349,10 +311,12 @@ print(f"Pairs in the pooled network: {pair_keys.height:,}")
 
 
 def load_edges(directory):
-    """r and p_adjusted of one network, in the row order of `pair_keys`."""
+    """Read partial correlations and adjusted p-values in `pair_keys` order."""
     edges = (
-        pl.read_parquet(directory / "edges.parquet",
-                        columns=["feature_1", "feature_2", "partial_correlation", "p_adjusted"])
+        pl.read_parquet(
+            directory / "edges.parquet",
+            columns=["feature_1", "feature_2", "partial_correlation", "p_adjusted"],
+        )
         .with_columns(pl.col("feature_1", "feature_2").cast(pl.String))
     )
     aligned = pair_keys.join(edges, on=["feature_1", "feature_2"], how="left", maintain_order="left")
@@ -387,12 +351,12 @@ print(f"Equal-n fits:    {equal_r.columns}")
 record_step("5 Load networks", step_start)
 
 # %% [markdown]
-# ## 6. Penalties λ per subtype
+# ## 6. Shrinkage penalties by subtype
 #
-# DRAGON shrinks the covariance matrix of each layer towards a diagonal
-# matrix; λ (between 0 and 1) is the strength of that shrinkage, chosen from
-# the data. Less data means a noisier covariance estimate, so we expect larger
-# λ in smaller groups. The equal-n columns show the mean over the seeds.
+# Compare the fitted λ for each layer. Values range from 0 to 1 and
+# measure how strongly DRAGON shrinks each covariance matrix toward a
+# diagonal matrix. Smaller groups have noisier covariance estimates and
+# can require larger penalties. The equal-n columns average over seeds.
 
 # %%
 pooled_metadata = json.loads((pooled_dir / "run_metadata.json").read_text())
@@ -400,8 +364,11 @@ pooled_metadata = json.loads((pooled_dir / "run_metadata.json").read_text())
 
 def mean_equal_n_lambda(subtype, layer):
     """Mean λ of one layer (0 = methylation, 1 = expression) over the seeds."""
-    values = [equal_n[subtype, seed]["lambdas"][layer] for seed in SEEDS
-              if equal_n[subtype, seed]["status"] == "fitted"]
+    values = [
+        equal_n[subtype, seed]["lambdas"][layer]
+        for seed in SEEDS
+        if equal_n[subtype, seed]["status"] == "fitted"
+    ]
     return float(np.mean(values)) if values else None
 
 
@@ -434,12 +401,11 @@ with pl.Config(**TABLE_STYLE):
     print(lambdas)
 
 # %% [markdown]
-# ## 7. Number of edges
+# ## 7. Count edges by network and block
 #
-# An edge is a pair with `p_adjusted < 0.005`. We count edges per network in
-# total and per block (methylation–methylation, expression–expression,
-# cross). For the equal-n fits the table gives the mean over the seeds and
-# the range (min–max).
+# Count pairs with `p_adjusted < 0.005` overall and within the
+# methylation, expression, and cross-layer blocks. The equal-n table
+# reports the mean, minimum, and maximum across seeds.
 
 # %%
 step_start = time.perf_counter()
@@ -449,7 +415,7 @@ block = pair_keys["layers"]
 
 
 def count_edges(significant):
-    """Number of edges of one network: total and per block."""
+    """Count a network's edges overall and within each block."""
     counts = {"total": int(significant.sum())}
     for name in BLOCKS:
         counts[name] = int(significant.filter(block == name).sum())
@@ -465,8 +431,11 @@ edge_counts_full = pl.DataFrame(edge_rows)
 
 equal_rows = []
 for subtype in fitted_subtypes:
-    per_seed = [count_edges(equal_significant[f"{subtype}/{seed}"])
-                for seed in SEEDS if f"{subtype}/{seed}" in equal_significant.columns]
+    per_seed = [
+        count_edges(equal_significant[f"{subtype}/{seed}"])
+        for seed in SEEDS
+        if f"{subtype}/{seed}" in equal_significant.columns
+    ]
     row = {"network": subtype, "n": EQUAL_N, "fits": len(per_seed)}
     for name in ["total"] + BLOCKS:
         values = [counts[name] for counts in per_seed]
@@ -483,10 +452,9 @@ with pl.Config(**TABLE_STYLE):
     print(edge_counts_equal)
 
 # %% [markdown]
-# **Chart.** Left: edges of the full-n networks (one bar per network, with
-# its n). Right: edges of the equal-n fits; the dot is the mean over the
-# seeds, the line spans min to max. The two panels have their own x-axes,
-# because the counts differ by orders of magnitude.
+# The left panel shows full-n edge counts. The right shows equal-n
+# means as dots and ranges across seeds as lines. The panels use separate
+# x-axes because the counts span different ranges.
 
 # %%
 figure, (left, right) = plt.subplots(1, 2, figsize=(10, 3.6), sharey=True)
@@ -525,56 +493,54 @@ plt.show()
 record_step("7 Edge counts", step_start)
 
 # %% [markdown]
-# ## 8. Edge overlap between subtypes (Jaccard index)
+# ## 8. Compare edge overlap with the Jaccard index
 #
-# The Jaccard index of two edge sets A and B is |A ∩ B| / |A ∪ B|: 1 if the
-# networks have exactly the same edges, 0 if they share none. It is undefined
-# (shown as "–") when neither network has an edge.
+# For two networks, divide the number of shared edges by the number in
+# either network. The index is 1 for identical edge sets, 0 for disjoint
+# sets with a nonempty union, and undefined when both are empty (shown as
+# "–").
 #
-# - **Full n**: one value per pair of networks, the pooled network included.
-# - **Equal n**: for two different subtypes, the mean over all
-#   combinations of their seeds. The **diagonal** compares the seeds of the
-#   same subtype with each other (mean over all pairs of seeds): it shows how
-#   much an equal-n network depends on which samples were drawn, i.e.
-#   what overlap to expect between two networks of the *same* subtype. For
-#   the smallest subtype every seed is the same fit, so its diagonal is left
-#   empty. Read the diagonal with care: two subsamples share samples. Two
-#   LumB subsamples of 135 out of 141 share almost all samples, so their
-#   diagonal is close to 1 by construction; two LumA subsamples of 135 out of
-#   414 share about a third of their samples, which comes closest to a fair
-#   "same subtype, other samples" comparison.
+# For full-n fits, compare each pair of networks, including the pooled
+# fit. For equal-n fits, average over every combination of seeds between
+# two subtypes. On the diagonal, average over pairs of distinct seeds
+# from the same subtype to show how overlap depends on the draw. The
+# smallest subtype has one distinct fit, so its diagonal is blank.
+#
+# The diagonal reflects overlap in the sampled rows as well. Two LumB
+# draws of 135 from 141 share almost all their samples. Two LumA draws
+# of 135 from 414 share about a third, giving a comparison with more
+# distinct samples.
 
 # %%
 step_start = time.perf_counter()
 
 
 def jaccard(a, b):
-    """Jaccard index of two boolean columns (edge sets); NaN if both are empty."""
+    """Return the Jaccard index, or NaN if both edge sets are empty."""
     union = (a | b).sum()
     return (a & b).sum() / union if union > 0 else np.nan
 
 
 def pairwise_matrix(columns_of, names, measure):
-    """Matrix of `measure` between networks.
+    """Average a pairwise measure across each network group's fits.
 
-    `columns_of[name]` is a list of columns (one per seed, or a single one).
-    Off the diagonal: the mean of `measure` over all combinations of the two
-    lists. On the diagonal: the mean over pairs of *different* columns of the
-    same list (NaN if there is only one).
+    `columns_of[name]` contains one column per distinct fit. Between groups,
+    compare every combination of fits. Within a group, compare pairs of
+    distinct fits. Cells with no defined comparisons stay NaN.
     """
     size = len(names)
     matrix = np.full((size, size), np.nan)
-    for i, name_i in enumerate(names):
-        for j, name_j in enumerate(names):
-            if i == j:
-                columns = columns_of[name_i]
-                values = [measure(columns[k], columns[l])
-                          for k in range(len(columns)) for l in range(k + 1, len(columns))]
+    for row, row_name in enumerate(names):
+        for column, column_name in enumerate(names):
+            if row == column:
+                fit_pairs = combinations(columns_of[row_name], 2)
             else:
-                values = [measure(a, b) for a in columns_of[name_i] for b in columns_of[name_j]]
+                fit_pairs = product(columns_of[row_name], columns_of[column_name])
+
+            values = [measure(first, second) for first, second in fit_pairs]
             values = [value for value in values if not np.isnan(value)]
             if values:
-                matrix[i, j] = np.mean(values)
+                matrix[row, column] = np.mean(values)
     return matrix
 
 
@@ -596,8 +562,9 @@ equal_significant_lists = {subtype: equal_n_columns(equal_significant, subtype)
 jaccard_equal = pairwise_matrix(equal_significant_lists, fitted_subtypes, jaccard)
 
 # %% [markdown]
-# **Chart.** Left the full-n networks, right the equal-n fits. Each cell is
-# the Jaccard index of the row's and the column's network.
+# Read each cell as the overlap between the row and column networks.
+# The left panel shows full-n fits. The right averages equal-n fits
+# over seeds, with within-subtype comparisons on the diagonal.
 
 # %%
 figure, (left, right) = plt.subplots(
@@ -615,30 +582,27 @@ plt.show()
 record_step("8 Jaccard", step_start)
 
 # %% [markdown]
-# ## 9. Agreement of the partial correlations
+# ## 9. Compare partial correlations across networks
 #
-# Edge sets depend on a threshold and, through the p-values, strongly on n.
-# The partial correlations themselves are a gentler measure: we correlate the
-# r values of two networks over **all feature pairs that both networks
-# have** (about 4.1 million; a pair is missing only if one of its features was
-# constant in a subtype). The Pearson correlation of the two r vectors is 1 if
-# the networks agree up to a scale factor. A scale factor matters here: the
-# subtypes have different λ, and a larger λ shrinks all r towards 0, so
-# comparing r values directly would mix up shrinkage and biology.
+# Compute Pearson correlation between the two vectors of r across all
+# feature pairs present in both networks (about 4.1 million). This
+# comparison avoids the edge threshold and allows networks to agree up
+# to a positive scale factor. The scale can vary because a larger λ
+# shrinks partial correlations toward zero.
 #
-# Full n (pooled included) and equal n (same averaging and diagonal as for
-# the Jaccard index).
+# Use the same full-n comparisons and equal-n seed averages as for the
+# Jaccard index.
 
 # %%
 step_start = time.perf_counter()
 
 
-def correlation(a, b):
+def correlation(first, second):
     """Pearson correlation of two r columns over the pairs present in both."""
-    a = a.to_numpy()
-    b = b.to_numpy()
-    both = ~np.isnan(a) & ~np.isnan(b)
-    return np.corrcoef(a[both], b[both])[0, 1]
+    first_r = first.to_numpy()
+    second_r = second.to_numpy()
+    shared = ~np.isnan(first_r) & ~np.isnan(second_r)
+    return np.corrcoef(first_r[shared], second_r[shared])[0, 1]
 
 
 full_r_lists = {name: [full_r[name]] for name in NETWORKS}
@@ -651,7 +615,8 @@ correlation_equal = pairwise_matrix(equal_r_lists, fitted_subtypes, correlation)
 record_step("9 Correlations", step_start)
 
 # %% [markdown]
-# **Chart.** Same layout as the Jaccard chart.
+# Use the same panels as for edge overlap to compare the agreement in
+# partial correlations.
 
 # %%
 figure, (left, right) = plt.subplots(
@@ -667,25 +632,18 @@ save_figure(figure, "subtype_correlation")
 plt.show()
 
 # %% [markdown]
-# ## 10. Subtype-specific edges
+# ## 10. Find candidate subtype-specific edges
 #
-# Which pairs are strongly associated in one subtype but not in the others?
-# Comparing r values directly is unfair, because a larger λ (smaller n)
-# shrinks all r of a network towards 0. We therefore use **ranks within each
-# network** (full-n networks):
+# Rank |r| within each full-n subtype network to account for different
+# levels of shrinkage. A candidate is among the `TOP_PAIRS = 1,000`
+# largest |r| values in its subtype (about 0.025% of 4.1 million pairs)
+# and below the median |r| in every other fitted subtype.
 #
-# - **strong in subtype s**: the pair is among the `TOP_PAIRS = 1,000` pairs
-#   with the largest |r| in s (the top 0.025 % of 4.1M pairs);
-# - **near zero in every other subtype**: in each other fitted subtype, |r| is
-#   below that subtype's median |r| (i.e. the pair is in the weaker half of
-#   all pairs there).
-#
-# The pooled network is not used for the definition (it contains the
-# subtype's own samples), only shown for reference. The tables list the
-# strongest such pairs per subtype, with r in every network and whether the
-# pair is an edge (FDR < 0.005) in its own subtype. These are candidates, not
-# proven differences: a pair can rank high in one subtype by chance, all the
-# more so in the smaller groups.
+# The table displays r in each network, including the pooled fit for
+# reference, and flags edges at FDR < 0.005 in the candidate's subtype.
+# The pooled fit includes the subtype's samples, so only the subtype
+# ranks determine eligibility. A high rank can occur by chance,
+# especially in smaller groups.
 
 # %%
 step_start = time.perf_counter()
@@ -704,7 +662,8 @@ for subtype in fitted_subtypes:
     top_threshold = absolute_r[subtype].top_k(TOP_PAIRS).min()
     is_specific = (absolute_r[subtype] >= top_threshold).fill_null(False)
     for other in others:
-        is_specific = is_specific & (absolute_r[other] < median_absolute_r[other]).fill_null(False)
+        below_median = (absolute_r[other] < median_absolute_r[other]).fill_null(False)
+        is_specific = is_specific & below_median
 
     table = (
         pl.concat([pair_keys, full_r], how="horizontal")
@@ -722,17 +681,16 @@ for subtype in fitted_subtypes:
 record_step("10 Specific edges", step_start)
 
 # %% [markdown]
-# ## 11. The same-gene check of C1, per subtype
+# ## 11. Compare same-gene pairs by subtype
 #
-# C1 found that in the pooled network, the expression of a TF is mostly
-# *negatively* partially correlated with the methylation of its own promoter.
-# Does this hold within each subtype?
+# C1 found that negative partial correlations dominate same-gene pairs
+# in the pooled network. Check whether the sign pattern also holds
+# within each subtype.
 #
-# As in C1: same-gene pairs are the cross pairs `<GENE>_methylation` ↔
-# `<GENE>_expr`, and a same-gene pair counts as significant at **FDR < 0.05**
-# (the adjusted p-value of the cross block). For each network we count the
-# significant pairs by sign and give the median r of all same-gene pairs and of
-# the significant ones. The equal-n columns are the mean over the seeds.
+# Match `<GENE>_methylation` to `<GENE>_expr`. Count pairs significant at
+# cross-block FDR < 0.05 by sign and report median r for all same-gene
+# pairs and for significant pairs. The equal-n columns average the
+# counts across seeds.
 
 # %%
 step_start = time.perf_counter()
@@ -741,8 +699,10 @@ SAME_GENE_FDR = 0.05
 
 same_gene = (
     (pair_keys["layers"] == "cross")
-    & (pair_keys["feature_1"].str.strip_suffix(model.METHYLATION_SUFFIX)
-       == pair_keys["feature_2"].str.strip_suffix(model.EXPRESSION_SUFFIX))
+    & (
+        pair_keys["feature_1"].str.strip_suffix(model.METHYLATION_SUFFIX)
+        == pair_keys["feature_2"].str.strip_suffix(model.EXPRESSION_SUFFIX)
+    )
 )
 print(f"Same-gene pairs: {same_gene.sum():,}")
 
@@ -776,15 +736,11 @@ with pl.Config(**TABLE_STYLE):
     print(same_gene_table)
 
 # %% [markdown]
-# **Chart.** One histogram per full-n network (small multiples), drawn like
-# C1: all same-gene pairs in blue, the significant ones in orange on top.
-#
-# **Each panel has its own x-axis**, symmetric around 0 and 50 bins wide.
-# The subtype networks are shrunk much more strongly (larger λ), so their r
-# values are several times smaller than in the pooled network; on a shared
-# axis they would collapse into one spike. What can be compared across panels
-# is the *shape*: how lopsided towards negative r the distribution is, and
-# where the orange (significant) pairs lie.
+# Each full-n histogram overlays significant pairs in orange on the
+# total in blue. Each panel uses 50 bins on a symmetric x-axis scaled
+# to that network. Stronger shrinkage in subtype fits compresses their r
+# values. Compare distribution shape and sign across panels, and read
+# the magnitude from each panel's ticks.
 
 # %%
 from matplotlib.ticker import MaxNLocator
@@ -828,37 +784,31 @@ plt.show()
 record_step("11 Same-gene check", step_start)
 
 # %% [markdown]
-# ## 12. Calibration check: how many cross edges without any association?
+# ## 12. Check cross-layer p-value calibration after shuffling
 #
-# The edge counts above raise a question: they do not grow with n as
-# expected. LumA (n = 414) has more edges than the pooled network (n = 777),
-# and LumA subsamples of 135 have about as many as the full LumA group. Are
-# the p-values comparable between networks with different λ and κ?
+# LumA has more edges than the larger pooled cohort, and subsampling
+# LumA to 135 samples leaves its edge count roughly unchanged. Check
+# how the cross-layer p-values behave under a null with the observed
+# within-layer structure.
 #
-# A simple check: **shuffle the rows of the whole expression block** (one
-# random order, applied to all expression features at once) and fit again.
-# In the table, "shuffled cross edges" are cross pairs with FDR < 0.005 after
-# the shuffle; "shuffled: share p < 0.01" should be about 0.01. The last two
-# columns split the shuffled cross pairs with FDR < 0.05 by sign, to see
-# whether false positives prefer one sign (relevant for the same-gene check).
-# Within each layer nothing changes, but every methylation–expression
-# association is destroyed. The cross block then has no true edges, so every
-# cross edge is a false positive, and about 1 % of the cross pairs should have
-# a raw p-value below 0.01. The two within-layer blocks keep their real
-# structure and are not part of this check.
+# Apply one random row permutation to the entire expression block and
+# refit. This preserves relationships within each layer and breaks the
+# alignment between methylation and expression. Under this null, about
+# 1% of cross-layer raw p-values should fall below 0.01. Count shuffled
+# cross edges at FDR < 0.005 and split those at FDR < 0.05 by sign to see
+# whether false positives could favor one sign in the same-gene analysis.
 #
-# Done once per network: the pooled data (n = 777) and the seed-0 equal-n
-# subsample of each subtype (n = 135), cached like the other fits. For
-# comparison, the table also gives the number of cross edges of the same
-# samples without shuffling. One shuffle per network is a single draw, so the
-# counts are rough.
+# Run one shuffle for the pooled data (777 samples) and the seed-0
+# equal-n draw (135 samples) of each fitted subtype. Cache the fits as
+# above and compare with unshuffled fits on the same samples. Each
+# count reflects a single shuffle.
 
 # %%
 step_start = time.perf_counter()
 
 
 def shuffle_expression_rows(samples, seed):
-    """`samples` with the expression columns moved to a random row order."""
+    """Permute sample rows jointly across all expression features."""
     order = np.random.default_rng(seed).permutation(samples.height)
     expression_columns = [name for name in samples.columns if name.endswith(model.EXPRESSION_SUFFIX)]
     return samples.with_columns(samples.select(expression_columns)[order])
@@ -888,8 +838,12 @@ for name, samples in null_inputs.items():
         )
         .collect()
     )
-    # Cross edges of the same samples, not shuffled.
-    real_significant = full_significant["Pooled"] if name == "Pooled" else equal_significant[f"{name}/{SEEDS[0]}"]
+    # Use the corresponding unshuffled fit for the comparison.
+    if name == "Pooled":
+        real_significant = full_significant["Pooled"]
+    else:
+        real_significant = equal_significant[f"{name}/{SEEDS[0]}"]
+
     calibration_rows.append({
         "network": name,
         "n": samples.height,
@@ -908,87 +862,79 @@ with pl.Config(**(TABLE_STYLE | dict(float_precision=4))):
 record_step("12 Calibration check", step_start)
 
 # %% [markdown]
-# ## What we see
+# ## Subtype network results
 #
-# **Which subtypes could be fitted.** LumA (414), LumB (141) and Basal (135).
-# For Her2 (46) and Normal-like (34), netZooPy's κ estimate failed ("Unable
-# to optimize kappa"), so they are left out, and "equal n" means n = 135. All
-# comparisons below are between three subtypes only.
+# **Successful fits.** LumA (414 samples), LumB (141), and Basal (135)
+# contribute to the comparisons at full n and at equal n = 135. The κ
+# estimate failed for Her2 (46) and Normal-like (34) with "Unable to
+# optimize kappa".
 #
-# **λ mostly follows n.** The penalties grow as the groups get smaller:
-# methylation/expression λ = 0.057/0.032 pooled, 0.108/0.056 for LumA,
-# 0.243/0.212 for LumB and 0.285/0.148 for Basal. LumA subsampled to 135
-# gets 0.290/0.156, close to Basal. So λ says more about sample size than
-# about the subtype.
+# **Shrinkage and sample size.** The methylation and expression penalties are
+# 0.057 and 0.032 for the pooled network, 0.108 and 0.056 for LumA, 0.243 and
+# 0.212 for LumB, and 0.285 and 0.148 for Basal. Subsampling LumA to 135
+# raises its penalties to 0.290 and 0.156, close to Basal at the same n.
 #
-# **Edge counts are not a reliable comparison here.** At FDR < 0.005 the
-# full-n networks have 3,082 (pooled), 6,941 (LumA), 1,635 (LumB) and 3,258
-# (Basal) edges, and at n = 135 LumA has 6,622 on average (4,383 to 10,239
-# over the five seeds), LumB 1,550 and Basal 3,258. The counts do not grow
-# with n, as one would expect, and they vary a lot between subsamples of the
-# same subtype. Most LumA edges are in the methylation block (5,770 of
-# 6,941).
+# **Edge counts.** At FDR < 0.005, the full networks have 3,082 edges
+# (pooled), 6,941 (LumA), 1,635 (LumB), and 3,258 (Basal). The methylation
+# block accounts for 5,770 of LumA's 6,941 edges. At n = 135, the mean counts
+# are 6,622 for LumA, 1,550 for LumB, and 3,258 for Basal. LumA ranges from
+# 4,383 to 10,239 edges across five seeds, showing substantial variation
+# within one subtype.
 #
-# **The calibration check explains part of this.** After shuffling the
-# expression rows, the cross block has no real associations, so it should
-# have (almost) no edges and about 1 % of pairs with p < 0.01:
+# **Cross-layer calibration.** The expected share of raw p-values below 0.01
+# after shuffling is about 1%.
 #
-# | network | n | real cross edges | cross edges after shuffle | share p < 0.01 after shuffle |
+# | Network | n | Unshuffled cross edges | Shuffled cross edges | Share of shuffled pairs with p < 0.01 |
 # |---|---|---|---|---|
-# | Pooled | 777 | 400 | 7 | 0.65 % |
-# | LumA | 135 | 536 | 150 | 1.27 % |
-# | LumB | 135 | 239 | 0 | 0.78 % |
-# | Basal | 135 | 249 | 23 | 0.96 % |
+# | Pooled | 777 | 400 | 7 | 0.65% |
+# | LumA | 135 | 536 | 150 | 1.27% |
+# | LumB | 135 | 239 | 0 | 0.78% |
+# | Basal | 135 | 249 | 23 | 0.96% |
 #
-# For the pooled network, LumB and Basal, few or no cross edges appear
-# without real associations. For the LumA subsample, 150 appear, more than a
-# quarter of the 536 real cross edges of the same samples. So the p-values
-# are not equally reliable in all networks, and edge counts (and the Jaccard
-# indices built on them) should not be compared at face value. This check
-# covers only the cross block and one shuffle per network; why the LumA
-# subsample is affected more is not established here.
+# The 150 shuffled LumA edges exceed one quarter of the 536 unshuffled
+# edges on the same samples. This variation in calibration limits
+# comparisons based on edge counts and Jaccard indices. The check covers
+# one shuffle per network and only the cross-layer block. The reason for
+# the larger effect in LumA remains open.
 #
-# **Edge overlap is low everywhere.** Jaccard indices between subtypes are
-# 0.06–0.11 at full n and 0.05–0.11 at n = 135. But two LumA subsamples of
-# 135 also share only 0.09 of their edges with each other. At this sample
-# size the edge sets are not reproducible even within one subtype, so a low
-# overlap between subtypes is no evidence that they differ.
+# **Edge overlap.** Between subtypes, Jaccard indices range from 0.06 to
+# 0.11 at full n and 0.05 to 0.11 at n = 135. Two equal-n LumA fits also
+# have a mean Jaccard index of 0.09. The similarly low overlap within
+# LumA makes it hard to distinguish subtype differences from instability
+# across subsamples.
 #
-# **The partial correlations agree little between subtypes.** Over all ~4.1M
-# shared pairs, r correlates at 0.11–0.15 between the subtype networks (full
-# n) and 0.12–0.17 at n = 135. Two LumA subsamples agree at 0.41 on average.
-# That LumA comparison flatters reproducibility, because the two subsamples
-# share about a third of their samples; still, the gap suggests that the
-# subtype networks differ by more than resampling noise. Each subtype agrees
-# best with the pooled network (LumA 0.67, LumB 0.37, Basal 0.36), and LumA
-# most, since it makes up over half of the pooled samples.
+# **Partial correlations.** Across about 4.1 million shared pairs, the
+# correlation between subtype r vectors ranges from 0.11 to 0.15 at full n
+# and 0.12 to 0.17 at n = 135. The mean is 0.41 between two LumA draws.
+# Those draws share about one third of their samples, which can increase
+# agreement. The gap still suggests differences beyond resampling noise.
+# Each subtype agrees most closely with the pooled fit (LumA 0.67, LumB
+# 0.37, Basal 0.36). LumA supplies over half the pooled samples.
 #
-# **Subtype-specific edges are only candidates.** With the rank-based
-# definition (top 1,000 |r| in one subtype, below the median |r| in both
-# others) there are 4 pairs for LumA, 5 for LumB and 21 for Basal, for
-# example DLX6 methylation–DLX5 expression and the same-gene pair PLAGL1 in
-# Basal. All are edges in their own subtype, but single pairs in groups of
-# 135–414 samples can rank high by chance; they would need confirmation in
-# other data.
+# **Subtype-specific candidates.** The within-subtype ranks identify 4
+# pairs for LumA, 5 for LumB, and 21 for Basal. Basal examples include
+# DLX6 methylation with DLX5 expression and the same-gene pair PLAGL1.
+# Each candidate is an edge in its own subtype. A high rank can occur by
+# chance at these sample sizes (135–414), so the candidates need
+# confirmation in other data.
 #
-# **The same-gene result of C1 holds in every subtype.** Significant
-# same-gene pairs (FDR < 0.05) are mostly negative: 229 vs 23 in LumA, 181
-# vs 12 in LumB, 148 vs 9 in Basal (300 vs 26 pooled), and at n = 135 still
-# about 136 vs 12 (LumA), 172 vs 12 (LumB) and 148 vs 9 (Basal). The median r
-# of all same-gene pairs is negative in each network. False positives like
-# those in the calibration check show no preferred sign (after the shuffle,
-# the cross pairs at FDR < 0.05 split 395 negative / 405 positive in LumA,
-# 71 / 68 in Basal), so they cannot explain an excess of about 10 to 1.
-# Promoter methylation going with lower expression of the same TF therefore
-# looks like a robust pattern across subtypes, even though the individual
-# counts carry the calibration caveat.
+# **Same-gene pairs.** At FDR < 0.05, negative and positive edge counts
+# are 229 and 23 in LumA, 181 and 12 in LumB, 148 and 9 in Basal, and 300
+# and 26 in the pooled fit. At n = 135, the corresponding means are about
+# 136 and 12, 172 and 12, and 148 and 9. Median r across all same-gene
+# pairs is negative in every network. The shuffled cross edges have
+# more balanced signs (395 negative and 405 positive in LumA, 71 and 68
+# in Basal). The roughly tenfold excess of negative same-gene edges and
+# the negative medians support an association between higher promoter
+# methylation and lower expression of the same TF across subtypes. The
+# calibration differences still qualify the individual edge counts.
 
 # %% [markdown]
 # ## Time per step and peak memory
 #
-# The fit steps are fast when the fits come from the cache. `ru_maxrss` is the
-# largest resident set size the kernel process has had so far, in KiB on
-# Linux.
+# Read the elapsed time per step. Fit steps are faster when the cache is
+# populated. On Linux, `ru_maxrss` is the kernel's peak resident memory
+# in KiB.
 
 # %%
 import resource

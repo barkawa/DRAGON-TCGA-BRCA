@@ -1,21 +1,24 @@
-"""Command line: ``python -m dragon_brca.download <dataset> [--connections N] [--limit N]``.
+"""Download one dataset or all datasets from the command line.
 
-Examples::
+Run the CLI from the repository root::
 
     uv run python -m dragon_brca.download all
+
+Use ``--connections`` to set GDC download concurrency and ``--limit`` to
+download the first N GDC files for testing. Run a limited download in a
+disposable checkout::
+
     uv run python -m dragon_brca.download methylation --connections 16 --limit 8
 
-Every dataset is skipped if its parquet file already exists. To download a
-dataset again, delete ``data/python/parquet/<dataset>.parquet`` first.
-An interrupted GDC download (Ctrl-C, network error) resumes when the same
-command is run again.
+An existing ``data/python/parquet/<dataset>.parquet`` is reused. Rerunning
+the same GDC command after an interruption reuses completed batch archives.
+To download a dataset again, remove its Parquet file first.
 """
 
 import argparse
 import time
 
-# The thread limits must be set before NumPy/PyArrow are loaded, and the
-# dataset modules import PyArrow. So we set them here, before those imports.
+# Set thread limits before the dataset modules load PyArrow.
 from dragon_brca.resources import set_thread_limits
 
 set_thread_limits()
@@ -36,8 +39,7 @@ GDC_DATASETS = {
     "expression": expression.download,
 }
 
-# The small datasets take no options. They come first in "all", because they
-# take seconds, while the GDC datasets take minutes.
+# Download the small datasets first so they are available sooner.
 SMALL_DATASETS = {
     "clinical": clinical.download,
     "probe_annotation": probe_annotation.download,
@@ -66,7 +68,7 @@ def parse_arguments() -> argparse.Namespace:
         "--limit",
         type=int,
         default=None,
-        help="GDC datasets only: take just the first N files (by file_id), for testing",
+        help="download the first N GDC files in file_id order for testing",
     )
     return parser.parse_args()
 
