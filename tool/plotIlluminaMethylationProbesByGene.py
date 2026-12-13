@@ -1,4 +1,4 @@
-"""Plot HM450 probes associated with GENCODE gene symbols on hg38."""
+"""Plot all mapped Illumina HM450 probes for each requested gene on hg38."""
 
 import argparse
 from itertools import count
@@ -24,12 +24,10 @@ ISLAND_COLOR = "#86aec8"
 TRACK_COLOR = "#646464"
 TRACK_WIDTH = 0.8
 START_COLOR = "#2c2c2c"
-# Marker, color, fill, and diameter in points, in legend order.
-PROBE_LABELS = ("Promoter probe", "Other gene promoter", "Unassigned probe")
-PROBE_STYLES = {
-    "current": (("o", "#17695f", True, 4.95), ("o", "#777777", True, 3.2)),
-    "contrast": (("o", "#0072b2", True, 5.2), ("D", "#d55e00", False, 4.8), ("o", "#727b80", False, 3.2)),
-    "emphasis": (("o", "#009e73", True, 5.2), ("s", "#cc79a7", False, 4.4), (".", "#737373", True, 5.0)),
+# Color and marker diameter in points, in legend order.
+PROBE_MARKERS = {
+    "Promoter probe": ("#17695f", 4.95),
+    "Other probe": ("#777777", 3.2),
 }
 TRIANGLES = {"+": (3, 0, -90), "-": (3, 0, 90), None: (3, 0, 0)}
 
@@ -93,7 +91,7 @@ def marker_levels(positions: list[int], minimum_gap: float) -> list[int]:
     return levels
 
 
-def plot_locus(gene: str, probes: pl.DataFrame, output: Path, marker_style: str) -> str | None:
+def plot_locus(gene: str, probes: pl.DataFrame, output: Path) -> str | None:
     chromosome = probes["CpG_chrm"][0]
     annotations = probes.explode(["geneNames", "transcriptIDs", "distToTSS"])
     strand, starts = transcript_starts(annotations, gene)
@@ -113,20 +111,11 @@ def plot_locus(gene: str, probes: pl.DataFrame, output: Path, marker_style: str)
         .sort(["probeID", "distToTSS", "geneNames"], descending=[False, True, False])
         .unique("probeID", keep="first", maintain_order=True)
     )
-    assigned_genes = dict(assignments.select("probeID", "geneNames").iter_rows())
-    combine_other_probes = marker_style == "current"
-    labels = ("Promoter probe", "Other probe") if combine_other_probes else PROBE_LABELS
-    probe_groups: dict[str, list[int]] = {label: [] for label in labels}
+    promoter_ids = set(assignments.filter(pl.col("geneNames") == gene)["probeID"])
+    probe_groups: dict[str, list[int]] = {label: [] for label in PROBE_MARKERS}
     for index, probe_id in enumerate(probes["probeID"]):
-        assigned_gene = assigned_genes.get(probe_id)
-        if assigned_gene == gene:
-            probe_groups["Promoter probe"].append(index)
-        elif combine_other_probes:
-            probe_groups["Other probe"].append(index)
-        elif assigned_gene is None:
-            probe_groups["Unassigned probe"].append(index)
-        else:
-            probe_groups["Other gene promoter"].append(index)
+        label = "Promoter probe" if probe_id in promoter_ids else "Other probe"
+        probe_groups[label].append(index)
 
     # Show only the other transcript starts that actually win a probe.
     other_starts = set()
@@ -193,26 +182,22 @@ def plot_locus(gene: str, probes: pl.DataFrame, output: Path, marker_style: str)
             },
         )
 
-    island_color = "#c2c2c2" if marker_style == "emphasis" else ISLAND_COLOR
     for begin, end in islands:
-        ax.hlines(0, begin, end, color=island_color, linewidth=4.2, zorder=1)
+        ax.hlines(0, begin, end, color=ISLAND_COLOR, linewidth=4.2, zorder=1)
 
     probe_key = []
-    for label, style in zip(labels, PROBE_STYLES[marker_style], strict=True):
-        marker, color, filled, size = style
+    for label, (color, size) in PROBE_MARKERS.items():
         indices = probe_groups[label]
         x = [probe_positions[index] for index in indices]
         y = [probe_levels[index] for index in indices]
-        face = color if filled else "none"
-        edge_width = 0 if filled else 0.9
 
         ax.vlines(x, 0, y, colors=color, linewidth=0.5, alpha=0.58, zorder=2)
-        ax.scatter(x, y, s=size ** 2, marker=marker, facecolors=face,
-                   edgecolors=color, linewidths=edge_width, zorder=3)
+        ax.scatter(x, y, s=size ** 2, marker="o", color=color, linewidths=0, zorder=3)
         probe_key.append(
-            Line2D([], [], marker=marker, linestyle="none", markerfacecolor=face, markeredgecolor=color,
-                   markeredgewidth=edge_width, markersize=size, label=label)
+            Line2D([], [], marker="o", linestyle="none", color=color, markeredgewidth=0,
+                   markersize=size, label=label)
         )
+
     ax.vlines(starts, 0, start_levels, colors=START_COLOR, linewidth=0.5, alpha=0.58, zorder=2)
     ax.scatter(starts, start_levels, s=59, marker=triangle, color=START_COLOR, linewidths=0, zorder=4)
     ax.vlines(other_positions, 0, other_levels, colors=START_COLOR, linewidth=0.5, alpha=0.58, zorder=2)
@@ -225,7 +210,7 @@ def plot_locus(gene: str, probes: pl.DataFrame, output: Path, marker_style: str)
                markeredgewidth=0, label="Transcript start"),
         Line2D([], [], marker=TRIANGLES["-"], linestyle="none", markerfacecolor="none",
                markeredgecolor=START_COLOR, markersize=7, markeredgewidth=0.9, label="Other gene start"),
-        Line2D([], [], color=island_color, linewidth=4.2, solid_capstyle="butt", label="CpG island"),
+        Line2D([], [], color=ISLAND_COLOR, linewidth=4.2, solid_capstyle="butt", label="CpG island"),
         *probe_key,
     ]
     legend_style = {
@@ -259,8 +244,6 @@ def plot_locus(gene: str, probes: pl.DataFrame, output: Path, marker_style: str)
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("genes", nargs="+", metavar="GENE", help="GENCODE gene symbols, e.g. FOXA1 JUNB")
-    parser.add_argument("--marker-style", choices=PROBE_STYLES, default="current",
-                        help="probe marker scheme (default: current)")
     parser.add_argument(
         "--output-dir",
         type=Path,
@@ -302,9 +285,8 @@ def main() -> int:
         for locus in loci:
             chromosome = locus["CpG_chrm"][0]
             suffix = f"-{chromosome}" if len(loci) > 1 else ""
-            style_suffix = "" if args.marker_style == "current" else f"-{args.marker_style}"
-            output = args.output_dir / f"{filename_gene}{suffix}-layout{style_suffix}.png"
-            strand = plot_locus(gene, locus, output, args.marker_style)
+            output = args.output_dir / f"{filename_gene}{suffix}-layout.png"
+            strand = plot_locus(gene, locus, output)
             strand_label = f"{strand} strand" if strand else "strand unresolved"
             print(f"{gene} {chromosome} ({strand_label}, probe count {locus.height}): {output}")
 
