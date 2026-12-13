@@ -153,3 +153,18 @@ def test_estimate_p_values_matches_netzoopy():
     expected_adjusted, expected_p = dragon.estimate_p_values_dragon(r, n, p1, p2, lambdas)
     np.testing.assert_allclose(p_value, expected_p, rtol=1e-6, atol=1e-12)
     np.testing.assert_allclose(p_adjusted, expected_adjusted, rtol=1e-6, atol=1e-12)
+
+
+def test_kappa_can_exceed_netzoopy_search_limit():
+    n = 80
+    # Choose a correlation with a known likelihood root beyond 1000 * n.
+    target = 200_000
+    log_term = special.digamma((target - 1) / 2) - special.digamma(target / 2)
+    r = np.sqrt(-np.expm1(log_term))
+    assert model._block_kappa(np.array([r]), 1.0, n) == pytest.approx(target)
+
+
+def test_kappa_matches_netzoopy_for_both_layers_and_cross_pairs():
+    parameters = (60, 8, 5, (0.25, 0.6))
+    estimates = [dragon.estimate_kappa_dragon(*parameters, seed) for seed in range(10)]
+    np.testing.assert_allclose(model.estimate_kappa(*parameters), np.mean(estimates, axis=0))

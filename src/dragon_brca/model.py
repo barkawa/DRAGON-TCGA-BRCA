@@ -27,7 +27,7 @@ from dataclasses import dataclass
 import numpy as np
 import polars as pl
 from netZooPy.dragon import dragon
-from scipy import special, stats
+from scipy import optimize, special, stats
 
 SAMPLE_ID = "TCGA_barcode"
 METHYLATION_SUFFIX = "_methylation"
@@ -180,16 +180,49 @@ def clean_expression(data: pl.DataFrame, features: list[str] | None = None) -> p
 KAPPA_SEEDS = range(10)
 
 
-def estimate_kappa(n: int, p1: int, p2: int, lambdas: tuple[float, float]) -> tuple[float, float, float]:
-    """Estimate the null degrees of freedom for each layer and the cross block.
+def _block_kappa(r: np.ndarray, scale: float, n: int) -> float:
+    """Solve netZooPy's likelihood equation for one simulated block."""
+    if scale == 0 or r.size == 0:
+        # No tests need a null distribution in this block.
+        return np.nan
 
-    As in netZooPy, simulate data without associations for 10 seeds. For each
-    seed, fit DRAGON with the given lambdas and estimate kappa by maximum
-    likelihood. Return the means in methylation, expression, cross order.
-    The search interval (1, 1000 n) can cause netZooPy to raise "Unable to
-    optimize kappa" for small n.
-    """
-    estimates = [dragon.estimate_kappa_dragon(n, p1, p2, lambdas, seed) for seed in KAPPA_SEEDS]
+    # Divide the likelihood derivative by half the number of pairs.
+    mean_log = np.log1p(-np.square(r / scale)).mean()
+    if not np.isfinite(mean_log) or mean_log >= 0:
+        raise ValueError("Cannot estimate kappa from degenerate null correlations")
+
+    def score(kappa):
+        return special.digamma(kappa / 2) - special.digamma((kappa - 1) / 2) + mean_log
+
+    # With many more features than samples, the root can exceed netZooPy's
+    # upper bound. The score decreases to mean_log, which is negative.
+    upper = 1000 * n
+    while score(upper) > 0:
+        upper *= 2
+    return optimize.bisect(score, 1.001, upper)
+
+
+def estimate_kappa(n: int, p1: int, p2: int, lambdas: tuple[float, float]) -> tuple[float, float, float]:
+    """Average ten null fits in methylation, expression, cross order."""
+    scale1, scale2 = 1 - lambdas[0], 1 - lambdas[1]
+    cross_scale = np.sqrt(scale1 * scale2)
+    within1 = np.triu_indices(p1, 1)
+    within2 = np.triu_indices(p2, 1)
+
+    estimates = []
+    for seed in KAPPA_SEEDS:
+        # Match netZooPy's seeded draws for identity covariance without
+        # decomposing two identity matrices or changing the global RNG.
+        rng = np.random.RandomState(seed)
+        x1 = rng.standard_normal((n, p1))
+        x2 = rng.standard_normal((n, p2))
+        r = dragon.get_partial_correlation_dragon(x1, x2, lambdas)
+
+        kappa1 = _block_kappa(r[:p1, :p1][within1], scale1, n)
+        kappa2 = _block_kappa(r[p1:, p1:][within2], scale2, n)
+        cross = _block_kappa(r[:p1, p1:], cross_scale, n)
+        estimates.append((kappa1, kappa2, cross))
+
     kappa = np.mean(estimates, axis=0)
     return float(kappa[0]), float(kappa[1]), float(kappa[2])
 
@@ -339,7 +372,7 @@ def fit_dragon(methylation: pl.DataFrame, expression: pl.DataFrame) -> DragonFit
     Pass the outputs of `clean_methylation` and `clean_expression` for the
     same samples in the same order. Methylation is the first layer.
     netZooPy estimates the penalties and partial correlations.
-    `estimate_p_values` uses its kappa estimates with the incomplete beta
+    `estimate_p_values` uses the same likelihood for kappa with the incomplete beta
     function to evaluate the null distribution.
 
     Errors propagate to the caller. A p-value estimation error includes
