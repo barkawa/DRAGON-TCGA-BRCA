@@ -131,6 +131,19 @@ def query_files(filters: dict, fields: list[str]) -> list[dict]:
     return query("files", filters, all_fields, sort="file_id:asc")
 
 
+def query_assay_files(project: str, assay_filters: list[dict]) -> list[dict]:
+    """Restrict one assay to a TCGA project before downloading any files."""
+    project_filter = {
+        "op": "in",
+        "content": {"field": "cases.project.project_id", "value": [project]},
+    }
+    filters = {"op": "and", "content": [project_filter, *assay_filters]}
+    files = query_files(filters, FILE_METADATA_FIELDS)
+    if not files:
+        raise ValueError(f"No matching assay files for {project}")
+    return files
+
+
 def data_release() -> str:
     """The current GDC data release, for example "Data Release 46.0 - August 10, 2026"."""
     with make_client() as client:

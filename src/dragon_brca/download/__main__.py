@@ -4,6 +4,11 @@ Run the CLI from the repository root::
 
     uv run python -m dragon_brca.download all
 
+For another TCGA project, fetch just the two assays. Both the temporary
+archives and the final tables use the project ID as a prefix::
+
+    uv run python -m dragon_brca.download assays --project TCGA-UVM
+
 Use ``--connections`` to set GDC download concurrency and ``--limit`` to
 download the first N GDC files for testing. Run a limited download in a
 disposable checkout::
@@ -55,8 +60,8 @@ def parse_arguments() -> argparse.Namespace:
     )
     parser.add_argument(
         "dataset",
-        choices=["all", *SMALL_DATASETS, *GDC_DATASETS],
-        help="dataset to download, or 'all'",
+        choices=["all", "assays", *SMALL_DATASETS, *GDC_DATASETS],
+        help="dataset to download, or 'assays' for methylation and expression, or 'all'",
     )
     parser.add_argument(
         "--connections",
@@ -70,13 +75,21 @@ def parse_arguments() -> argparse.Namespace:
         default=None,
         help="download the first N GDC files in file_id order for testing",
     )
-    return parser.parse_args()
+    parser.add_argument("--project", default="TCGA-BRCA", help="TCGA project ID for assays")
+    arguments = parser.parse_args()
+    if arguments.project != "TCGA-BRCA" and arguments.dataset not in ("assays", *GDC_DATASETS):
+        parser.error("--project only applies to assays, methylation or expression")
+    if arguments.limit is not None and arguments.limit < 1:
+        parser.error("--limit must be positive")
+    return arguments
 
 
 def main() -> None:
     arguments = parse_arguments()
     if arguments.dataset == "all":
         names = [*SMALL_DATASETS, *GDC_DATASETS]
+    elif arguments.dataset == "assays":
+        names = list(GDC_DATASETS)
     else:
         names = [arguments.dataset]
 
@@ -84,7 +97,9 @@ def main() -> None:
         print(f"== {name}")
         start = time.perf_counter()
         if name in GDC_DATASETS:
-            GDC_DATASETS[name](connections=arguments.connections, limit=arguments.limit)
+            GDC_DATASETS[name](
+                connections=arguments.connections, limit=arguments.limit, project=arguments.project
+            )
         else:
             SMALL_DATASETS[name]()
         print(f"== {name} done in {time.perf_counter() - start:.1f} s")

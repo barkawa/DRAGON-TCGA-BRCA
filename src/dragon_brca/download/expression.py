@@ -1,6 +1,6 @@
-"""TCGA-BRCA gene expression (STAR - Counts, GENCODE v36) from the GDC.
+"""TCGA gene expression (STAR - Counts, GENCODE v36) from the GDC.
 
-The output, ``data/python/parquet/expression.parquet``, holds about 75
+The BRCA output, ``data/python/parquet/expression.parquet``, holds about 75
 million rows from 1,231 files of 60,664 rows each. Each row has the file
 metadata (``gdc.FILE_METADATA_SCHEMA``) followed by the STAR fields for one
 gene or summary counter.
@@ -29,20 +29,16 @@ settings. STAR computes TPM and both FPKM variants from unstranded counts.
 import pyarrow as pa
 from pyarrow import csv
 
-from dragon_brca import gdc
+from dragon_brca import gdc, paths
 
 DATASET = "expression"
 
-FILTERS = {
-    "op": "and",
-    "content": [
-        {"op": "in", "content": {"field": "cases.project.project_id", "value": ["TCGA-BRCA"]}},
-        {"op": "in", "content": {"field": "access", "value": ["open"]}},
-        {"op": "in", "content": {"field": "state", "value": ["released"]}},
-        {"op": "in", "content": {"field": "data_type", "value": ["Gene Expression Quantification"]}},
-        {"op": "in", "content": {"field": "analysis.workflow_type", "value": ["STAR - Counts"]}},
-    ],
-}
+ASSAY_FILTERS = [
+    {"op": "in", "content": {"field": "access", "value": ["open"]}},
+    {"op": "in", "content": {"field": "state", "value": ["released"]}},
+    {"op": "in", "content": {"field": "data_type", "value": ["Gene Expression Quantification"]}},
+    {"op": "in", "content": {"field": "analysis.workflow_type", "value": ["STAR - Counts"]}},
+]
 
 # STAR read counts fit in int32. Store TPM and FPKM as float64.
 STAR_COLUMNS = pa.schema(
@@ -90,11 +86,16 @@ def parse_file(file: dict, content: bytes) -> pa.Table:
     return gdc.add_file_metadata(file, table)
 
 
-def download(connections: int = gdc.DEFAULT_CONNECTIONS, limit: int | None = None):
+def download(
+    connections: int = gdc.DEFAULT_CONNECTIONS,
+    limit: int | None = None,
+    project: str = "TCGA-BRCA",
+):
     """Query, download and convert all files (or the first ``limit`` by file_id)."""
-    files = gdc.query_files(FILTERS, gdc.FILE_METADATA_FIELDS)
+    dataset = paths.assay_dataset(project, DATASET)
+    files = gdc.query_assay_files(project, ASSAY_FILTERS)
     print(f"{DATASET}: {len(files)} files found")
     if limit is not None:
         # query_files sorts by file_id, so the first files are always the same.
         files = files[:limit]
-    return gdc.build_parquet(files, DATASET, parse_file, SCHEMA, connections)
+    return gdc.build_parquet(files, dataset, parse_file, SCHEMA, connections)

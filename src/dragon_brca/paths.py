@@ -46,3 +46,12 @@ def interim_dir() -> Path:
 def processed_dir() -> Path:
     """Directory for final notebook outputs (networks and their metadata)."""
     return _ensure_dir(PYTHON_DATA_DIR / "processed")
+
+
+def assay_dataset(project: str, assay: str) -> str:
+    """Keep the original BRCA filenames and qualify other TCGA assays by project."""
+    if not project.startswith("TCGA-") or not project[5:].isalnum():
+        raise ValueError(f"Expected a TCGA project ID, got {project!r}")
+    if project == "TCGA-BRCA":
+        return assay
+    return f"{project}_{assay}"
